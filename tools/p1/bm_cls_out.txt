@@ -1,0 +1,26 @@
+ModelPath = E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\mindir\cls_v3.ms
+ModelType = MindIR
+InDataPath = 
+GroupInfoFile = 
+ConfigFilePath = 
+InDataType = bin
+LoopCount = 3
+DeviceType = CPU
+AccuracyThreshold = 0.5
+CosineDistanceThreshold = -1.1
+WarmUpLoopCount = 1
+NumThreads = 4
+InterOpParallelNum = 1
+Fp16Priority = 0
+EnableParallel = 0
+calibDataPath = 
+EnableGLTexture = 0
+cpuBindMode = HIGHER_CPU
+CalibDataType = FLOAT
+start unified benchmark run
+PrepareTime = 10.568 ms
+Running warm up loops...
+ERROR [mindspore-lite\tools\benchmark\benchmark_unified_api.cc:972] ExecuteWarmUp] Inference error 
+ERROR [mindspore-lite\tools\benchmark\benchmark_unified_api.cc:1619] GetBenchmarkResult] Run MarkPerformance error: -1
+Run MarkPerformance error: -1
+ERROR [mindspore-lite\tools\benchmark\run_benchmark.cc:78] RunBenchmark] Run Benchmark E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\mindir\cls_v3.ms Failed : -1

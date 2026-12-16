@@ -1,0 +1,25 @@
+ModelPath = E:\∫Ë√…APP\Snap2Excel-PP\tools\p2\slanet_encoder_s.ms
+ModelType = MindIR
+InDataPath = 
+GroupInfoFile = 
+ConfigFilePath = 
+InDataType = bin
+LoopCount = 5
+DeviceType = CPU
+AccuracyThreshold = 0.5
+CosineDistanceThreshold = -1.1
+WarmUpLoopCount = 1
+NumThreads = 4
+InterOpParallelNum = 1
+Fp16Priority = 0
+EnableParallel = 0
+calibDataPath = 
+EnableGLTexture = 0
+cpuBindMode = HIGHER_CPU
+CalibDataType = FLOAT
+start unified benchmark run
+PrepareTime = 17.474 ms
+Running warm up loops...
+Running benchmark loops...
+Model = E:\∫Ë√…APP\Snap2Excel-PP\tools\p2\slanet_encoder_s.ms, NumThreads = 4, MinRunTime = 22.549999 ms, MaxRuntime = 31.902000 ms, AvgRunTime = 25.778999 ms
+Run Benchmark E:\∫Ë√…APP\Snap2Excel-PP\tools\p2\slanet_encoder_s.ms Success.

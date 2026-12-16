@@ -1,0 +1,8 @@
+{
+  "modelVersion": "5.0.0",
+  "description": "Snap2Excel-PP 鸿蒙版：离线表格识别转 Excel",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.19"
+  }
+}

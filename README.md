@@ -1,0 +1,68 @@
+# Snap2Excel-PP · HarmonyOS（鸿蒙版工程骨架）
+
+把表格截图 / 照片离线还原成 Excel 的鸿蒙原生应用。本仓库是基于
+[Snap2Excel-PP](https://github.com/x500x/Snap2Excel-PP)（Windows 桌面版，Apache-2.0）的移动端重写骨架，
+可行性分析与竞品研究见 [`docs/可行性分析与竞品研究.md`](docs/可行性分析与竞品研究.md)。
+
+## 技术路线（已定）
+
+```
+ArkTS (ArkUI) ──NAPI──> C++ 识别流水线 (NDK, arm64-v8a)
+                            │
+                     MindSpore Lite（ohpm 官方包）
+                     PP-OCR ONNX ─→ MindIR（paddle2onnx + converter_lite）
+                     NPU 加速：Neural Network Runtime
+```
+
+- 推理引擎：MindSpore Lite（HarmonyOS NEXT 原生支持）
+- 端侧模型：PP-OCR mobile det/cls/rec + SLANet mobile（合计约 15~25 MB），RT-DETR 需轻量替代
+- VLM（1.2B）端侧砍掉，异形表后续走云端 API
+- xlsx 导出：libxlsxwriter 编译进 NDK；"写入 WPS"改为系统分享
+- 核心卖点保留：**全离线识别，数据不出设备**
+
+## 目录结构
+
+```
+├── AppScope/                      应用级配置与图标
+├── docs/                          可行性分析与竞品研究
+├── entry/
+│   ├── src/main/ets/
+│   │   ├── entryability/EntryAbility.ets
+│   │   ├── pages/Index.ets        主页：选图 → 识别 → 表格预览
+│   │   ├── services/
+│   │   │   ├── OcrService.ets     ArkTS ↔ NAPI 桥
+│   │   │   └── ModelManager.ets   模型按需下载/SHA-256 校验（占位）
+│   │   └── viewmodel/TableResult.ets
+│   ├── src/main/cpp/
+│   │   ├── napi/ocr_napi.cpp      NAPI 入口（异步 Promise，模型单例常驻）
+│   │   ├── pipeline/              真实识别流水线（P4：det/cls/rec + SLANet，MindSpore Lite）
+│   │   ├── types/libentry/        .d.ts 接口声明
+│   │   └── CMakeLists.txt         链接 libmindspore_lite_ndk.so
+│   └── src/main/module.json5
+├── build-profile.json5
+├── hvigorfile.ts
+└── oh-package.json5
+```
+
+## 打开与运行
+
+1. DevEco Studio 5.0+ 打开工程根目录（API 12 / HarmonyOS NEXT）。
+2. 真机或模拟器直接运行：**识别走真实 MindSpore Lite 流水线**（det/cls/rec + SLANet 表格结构，
+   模型随包内置 rawfile/models/，约 21 MB，首次启动复制到沙箱）。
+3. 首次构建需要 hvigor 在线同步依赖（@ohos/hypium 等）。
+
+## 路线图
+
+| 阶段 | 目标 |
+|---|---|
+| P0（本骨架） | 打通 ArkUI → NAPI → C++ 链路，mock 数据渲染表格 |
+| P1 · POC ✅ | ONNX 端到端 18/18 命中；MindIR 转换成功；MindSpore Lite 运行时推理数值对齐（详见 tools/p1/README.md） |
+| P2 ✅ | SLANet_plus 单步拆分转 MindIR（Loop 阻断已解决）；端到端流水线 20/20 单元格与标准答案一致（详见 tools/p2/README.md）；RT-DETR 替代仍待定 |
+| P3 ✅ | validate_mindir_p2.py 移植成 C++（mslite_runner + validate_p2，13 次运行全部 PASS，数值与 Python 逐位一致，全流程 131ms；详见 tools/p3/README.md）——此即鸿蒙 NDK 推理接入蓝本 |
+| P4 ✅ | C++ 流水线接入鸿蒙 NDK：det/cls/rec + 表格全流水线纯 C++（无 OpenCV）写入 entry/src/main/cpp/pipeline/，NAPI/ArkTS/CMake 全部接通，模型随包内置；主机验证 e2e GT 20/20（det 6.4e-5 / encoder 5.3e-5 / bbox 3.0e-5，连续 5 次 PASS，详见 tools/p4/README.md）——待 DevEco 真机跑通 |
+| P5 | DevEco 真机运行 + 性能基线（NPU 加速另测）；xlsx 导出（libxlsxwriter）+ 系统分享；ModelManager 按需下载落地；rec 多宽度分档、图像清理、多图批量 |
+
+## 协议与致谢
+
+- 本仓库沿用 Apache-2.0（与上游 Snap2Excel-PP 一致）
+- 上游模型均为 PaddleOCR 系（Apache-2.0），感谢 PaddlePaddle / MinerU 社区

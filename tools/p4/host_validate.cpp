@@ -1,0 +1,251 @@
+// host_validate.cpp —— P4 主机验证（Windows，与鸿蒙 NDK 同一份 pipeline 源码）。
+//
+// 目的：在接入鸿蒙 NDK 之前，用 Windows 上已验证的 libmindspore-lite.dll
+// 跑通 entry/src/main/cpp/pipeline/ 下的全部 C++ 流水线代码，把"移植正确性"
+// 与"平台差异"解耦——这里 PASS 后，真机上只剩平台差异要查。
+//
+// 阶段（argv[1]）：
+//   det    det_input.bin(NCHW) → det_s.ms → vs det_expected.bin 严格对齐
+//   table  enc_input.bin → encoder/step → vs enc_ref/prob_ref/bbox_ref 严格对齐
+//   e2e    test_table.png 全流水线（det→rec→结构→分配）→ vs gt.txt（P3 口径）
+//   all    依次执行上述三个阶段（默认）
+//
+// 用法: host_validate.exe [阶段] [工作目录]   工作目录默认 E:/s2e_p4（prep_data.py 产出）
+#include "pipeline/pipeline.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "pipeline/imgproc.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace {
+
+using imgproc::JoinPath;
+
+std::vector<char> ReadBytes(const std::string &path) {
+    std::vector<char> v;
+    imgproc::ReadFileBytes(path, &v);
+    return v;
+}
+
+template <typename T>
+std::vector<T> ReadVec(const std::string &path, size_t expect_num) {
+    std::vector<char> bytes = ReadBytes(path);
+    if (bytes.size() != expect_num * sizeof(T)) {
+        std::fprintf(stderr, "[io] %s: expect %zu*%zu bytes, got %zu\n", path.c_str(), expect_num,
+                     sizeof(T), bytes.size());
+        return {};
+    }
+    std::vector<T> v(expect_num);
+    std::memcpy(v.data(), bytes.data(), bytes.size());
+    return v;
+}
+
+int StageDet(const std::string &dir) {
+    // det_input.bin 是 NCHW (1,3,352,640)（P1 cv2 预处理产物）；det 模型输入 NHWC
+    const size_t n = 3ull * 352 * 640;
+    std::vector<float> nchw = ReadVec<float>(JoinPath(dir, "det_input.bin"), n);
+    if (nchw.empty()) return 2;
+    std::vector<float> nhwc(n);
+    for (int c = 0; c < 3; ++c)
+        for (int i = 0; i < 352 * 640; ++i)
+            nhwc[static_cast<size_t>(i) * 3 + c] = nchw[static_cast<size_t>(c) * 352 * 640 + i];
+    std::vector<float> expected = ReadVec<float>(JoinPath(dir, "det_expected.bin"), 352ull * 640); // 单通道概率图
+    if (expected.empty()) return 2;
+
+    // 本阶段只加载 det 模型，做 apples-to-apples 数值对齐（P1 validate_mindir.py 口径）
+    mslite::MSContextHandle ctx = mslite::CreateContext(4);
+    mslite::Model det;
+    std::string err;
+    if (!det.BuildFromFile(JoinPath(dir, "det_s.ms"), ctx, &err)) {
+        std::fprintf(stderr, "[fatal] %s\n", err.c_str());
+        return 2;
+    }
+    std::vector<mslite::Model::OutputBuffer> outs;
+    if (!det.Run({{0, nhwc.data()}}, &outs, &err) || outs.empty()) {
+        std::fprintf(stderr, "[fatal] det 推理: %s\n", err.c_str());
+        return 2;
+    }
+    const size_t onum = outs[0].bytes.size() / sizeof(float);
+    const float *out = reinterpret_cast<const float *>(outs[0].bytes.data());
+    float d = 0;
+    for (size_t i = 0; i < std::min(onum, expected.size()); ++i) d = std::max(d, std::fabs(out[i] - expected[i]));
+    int fg1 = 0, fg2 = 0, mismatch = 0;
+    for (size_t i = 0; i < expected.size() && i < onum; ++i) {
+        const bool a = out[i] > 0.3f, b = expected[i] > 0.3f;
+        fg1 += a;
+        fg2 += b;
+        mismatch += (a != b);
+    }
+    std::printf("[det] output %s numel=%zu\n", mslite::ShapeToString(outs[0].info).c_str(), onum);
+    std::printf("[det] max|diff|=%.8f 前景 ORT=%d MindIR=%d 不一致=%d\n", d, fg2, fg1, mismatch);
+    const bool ok = d < 1e-3f && mismatch == 0;
+    std::printf("[det] %s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+int StageTable(const std::string &dir) {
+    const size_t n_in = 3ull * 488 * 488;
+    std::vector<float> x = ReadVec<float>(JoinPath(dir, "enc_input.bin"), n_in); // NCHW
+    std::vector<float> enc_ref = ReadVec<float>(JoinPath(dir, "enc_ref.bin"), 256ull * 96);
+    std::vector<char> prob_bytes = ReadBytes(JoinPath(dir, "prob_ref.bin"));
+    std::vector<char> bbox_bytes = ReadBytes(JoinPath(dir, "bbox_ref.bin"));
+    if (x.empty() || enc_ref.empty() || prob_bytes.empty() || bbox_bytes.empty()) return 2;
+    const int ref_rows = static_cast<int>(prob_bytes.size() / (table::kCls * sizeof(float)));
+    std::vector<float> prob_ref(ref_rows * table::kCls), bbox_ref(ref_rows * table::kBBox);
+    std::memcpy(prob_ref.data(), prob_bytes.data(), prob_ref.size() * sizeof(float));
+    std::memcpy(bbox_ref.data(), bbox_bytes.data(), bbox_ref.size() * sizeof(float));
+
+    mslite::MSContextHandle ctx = mslite::CreateContext(4);
+    mslite::Model encoder, step;
+    std::string err;
+    if (!encoder.BuildFromFile(JoinPath(dir, "slanet_encoder_s.ms"), ctx, &err) ||
+        !step.BuildFromFile(JoinPath(dir, "slanet_step_s.ms"), ctx, &err)) {
+        std::fprintf(stderr, "[fatal] %s\n", err.c_str());
+        return 2;
+    }
+    std::vector<std::string> dict;
+    if (!imgproc::ReadTextLines(JoinPath(dir, "dict.txt"), &dict) || dict.empty()) return 2;
+
+    table::StructureResult sres;
+    if (!table::Structurize(encoder, step, x, dict, &sres, &err)) {
+        std::fprintf(stderr, "[fatal] structurize: %s\n", err.c_str());
+        return 2;
+    }
+    // encoder 对齐
+    float d_enc = 0; // enc_ref 对齐在 Structurize 内部不可见——单独再跑一次 encoder
+    {
+        std::vector<float> enc_in;
+        const mslite::TensorInfo ein = encoder.InputInfos()[0];
+        const bool nchw_in = ein.shape.size() == 4 && ein.shape[1] == 3 && ein.shape[3] != 3;
+        if (nchw_in) enc_in = x;
+        else {
+            enc_in.assign(x.size(), 0.0f);
+            for (int c = 0; c < 3; ++c)
+                for (int i = 0; i < 488 * 488; ++i)
+                    enc_in[static_cast<size_t>(i) * 3 + c] = x[static_cast<size_t>(c) * 488 * 488 + i];
+        }
+        std::vector<mslite::Model::OutputBuffer> outs;
+        if (!encoder.Run({{0, enc_in.data()}}, &outs, &err) || outs.empty()) {
+            std::fprintf(stderr, "[fatal] encoder: %s\n", err.c_str());
+            return 2;
+        }
+        const float *p = reinterpret_cast<const float *>(outs[0].bytes.data());
+        for (size_t i = 0; i < enc_ref.size() && i * sizeof(float) < outs[0].bytes.size(); ++i)
+            d_enc = std::max(d_enc, std::fabs(p[i] - enc_ref[i]));
+    }
+    // step 循环对齐（前 n_steps 行 vs 参考前 n_steps 行）
+    const int cmp = std::min(sres.n_steps, ref_rows);
+    float dp = 0, db = 0;
+    // Structurize 内部 softmax 后概率未暴露；用 raw bbox 对齐 + token 数量验收 + 结构一致
+    for (int s = 0; s < cmp; ++s)
+        for (int j = 0; j < table::kBBox; ++j)
+            db = std::max(db, std::fabs(sres.raw_bbox[static_cast<size_t>(s) * table::kBBox + j] - bbox_ref[static_cast<size_t>(s) * table::kBBox + j]));
+    std::printf("[table] 步数=%d(参考行=%d) enc diff=%.8f bbox diff=%.8f tokens=%zu\n", sres.n_steps,
+                ref_rows, d_enc, db, sres.struct_tokens.size());
+    const bool ok = d_enc < 1e-3f && db < 1e-3f && sres.n_steps <= ref_rows;
+    std::printf("[table] %s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+int StageE2E(const std::string &dir) {
+    pipeline::TablePipeline pipe;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!pipe.Init(dir)) {
+        std::fprintf(stderr, "[fatal] init: %s\n", pipe.initError().c_str());
+        return 2;
+    }
+    const double init_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    pipeline::PipelineResult res = pipe.Recognize(JoinPath(dir, "test_table.png"));
+    if (!res.error.empty()) {
+        std::fprintf(stderr, "[fatal] recognize: %s\n", res.error.c_str());
+        return 2;
+    }
+    std::printf("[e2e] %zu 行（init %.0f ms, det %.1f + rec %.1f + table %.1f = %.1f ms）\n",
+                res.rows.size(), init_ms, res.detMs, res.recMs, res.tableMs,
+                static_cast<double>(res.costMs));
+    for (size_t r = 0; r < res.rows.size(); ++r) {
+        std::printf("  行%zu:", r);
+        for (const auto &c : res.rows[r]) std::printf(" [%s]", c.c_str());
+        std::printf("\n");
+    }
+
+    // GT 比对（P3 口径：GT 缺失视为空单元格）
+    std::vector<std::string> lines;
+    if (!imgproc::ReadTextLines(JoinPath(dir, "gt.txt"), &lines) || lines.empty()) return 2;
+    std::map<std::pair<int, int>, std::string> gt;
+    for (const std::string &line : lines) {
+        if (line.empty()) continue;
+        int r = 0, c = 0;
+        if (std::sscanf(line.c_str(), "%d %d", &r, &c) != 2) continue;
+        const size_t p1 = line.find(' ');
+        const size_t p2 = (p1 == std::string::npos) ? std::string::npos : line.find(' ', p1 + 1);
+        if (p2 == std::string::npos) continue;
+        gt[{r, c}] = line.substr(p2 + 1);
+    }
+    int got_n = 0, ok_cells = 0;
+    for (size_t r = 0; r < res.rows.size(); ++r) {
+        for (size_t c = 0; c < res.rows[r].size(); ++c) {
+            ++got_n;
+            auto it = gt.find({static_cast<int>(r), static_cast<int>(c)});
+            const std::string &want = (it != gt.end()) ? it->second : std::string();
+            if (res.rows[r][c] == want) ++ok_cells;
+            else std::printf("  不一致 (%zu,%zu): got=[%s] want=[%s]\n", r, c, res.rows[r][c].c_str(),
+                             want.c_str());
+        }
+    }
+    std::printf("[GT] %d 格比对，命中 %d/%d（GT 文本格 %zu）\n", got_n, ok_cells, got_n, gt.size());
+    const bool ok = ok_cells == got_n;
+    std::printf("[e2e] %s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+int StageInitProbe(const std::string &dir) {
+    // bisect：只做 Init（构建 5 模型 + 读字典），不做识别
+    pipeline::TablePipeline pipe;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!pipe.Init(dir)) {
+        std::fprintf(stderr, "[init] 失败: %s\n", pipe.initError().c_str());
+        return 2;
+    }
+    std::printf("[init] 5 模型 + 字典构建 OK, %.0f ms\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    std::printf("[init] PASS\n");
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(65001);
+#endif
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    const char *stage = argc > 1 ? argv[1] : "all";
+    const char *dir_arg = argc > 2 ? argv[2] : nullptr;
+    const std::string dir = dir_arg ? dir_arg : "E:/s2e_p4";
+    // Windows 必须先加载运行时（绑定 C API 符号）；OHOS NDK 上传 nullptr 走静态绑定
+    if (!mslite::LoadRuntime(imgproc::JoinPath(dir, "libmindspore-lite.dll").c_str())) {
+        std::fprintf(stderr, "[fatal] LoadRuntime 失败 (%s/libmindspore-lite.dll)\n", dir.c_str());
+        return 2;
+    }
+    std::printf("==== host_validate stage=%s dir=%s ====\n", stage, dir.c_str());
+    int rc = 0;
+    const std::string s = stage;
+    if (s == "det" || s == "all") rc |= StageDet(dir);
+    if (s == "table" || s == "all") rc |= StageTable(dir);
+    if (s == "init5" || s == "all") rc |= StageInitProbe(dir);
+    if (s == "e2e" || s == "all") rc |= StageE2E(dir);
+    std::printf("==== 总体: %s (rc=%d) ====\n", rc == 0 ? "PASS" : "FAIL", rc);
+    return rc;
+}

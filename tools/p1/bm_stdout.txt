@@ -1,0 +1,23 @@
+ModelPath = E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\mindir\rec_v3.ms
+ModelType = MindIR
+InDataPath = 
+GroupInfoFile = 
+ConfigFilePath = 
+InDataType = bin
+LoopCount = 1
+DeviceType = CPU
+AccuracyThreshold = 0.5
+CosineDistanceThreshold = -1.1
+WarmUpLoopCount = 0
+NumThreads = 4
+InterOpParallelNum = 1
+Fp16Priority = 0
+EnableParallel = 0
+calibDataPath = 
+EnableGLTexture = 0
+cpuBindMode = HIGHER_CPU
+CalibDataType = FLOAT
+ERROR [mindspore-lite\tools\benchmark\benchmark_base.cc:300] ParseResizeDimsStringV2] The input shape string is not valid, please specify input names followed by their shapes. Wrap the whole string in double-quotes(""). e.g. "inTensor1:1,32,32,32;inTensor2:1,1,32,32,4"
+ERROR [mindspore-lite\tools\benchmark\benchmark_base.cc:316] InitResizeDimsList] Parse inputShape string "1,3,48,320" failed, please check input.
+ERROR [mindspore-lite\tools\benchmark\benchmark_base.cc:611] Init] "init resize dims failed."
+ERROR [mindspore-lite\tools\benchmark\run_benchmark.cc:70] RunBenchmark] Benchmark init Error : -1

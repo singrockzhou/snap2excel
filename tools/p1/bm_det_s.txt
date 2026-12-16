@@ -1,0 +1,25 @@
+ModelPath = E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\mindir\det_s.ms
+ModelType = MindIR
+InDataPath = 
+GroupInfoFile = 
+ConfigFilePath = 
+InDataType = bin
+LoopCount = 5
+DeviceType = CPU
+AccuracyThreshold = 0.5
+CosineDistanceThreshold = -1.1
+WarmUpLoopCount = 1
+NumThreads = 4
+InterOpParallelNum = 1
+Fp16Priority = 0
+EnableParallel = 0
+calibDataPath = 
+EnableGLTexture = 0
+cpuBindMode = HIGHER_CPU
+CalibDataType = FLOAT
+start unified benchmark run
+PrepareTime = 13.322 ms
+Running warm up loops...
+Running benchmark loops...
+Model = E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\mindir\det_s.ms, NumThreads = 4, MinRunTime = 25.554001 ms, MaxRuntime = 30.584000 ms, AvgRunTime = 28.231001 ms
+Run Benchmark E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\mindir\det_s.ms Success.

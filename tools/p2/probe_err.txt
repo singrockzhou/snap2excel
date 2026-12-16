@@ -1,0 +1,23 @@
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: start of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: limit of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: delta of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: depth of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: one of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: zero of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: tiles of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: shape2 of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: one of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: scatter_idx of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: half of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: gather_idx of node: 
+[WARNING] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:736] CheckOnnxModel] Cannot find input: gaxis of node: 
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:949] SortOnnxNodeIndex] sort onnx node failed.
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:974] ConvertNodes] SortOnnxNodeIndex failed.
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:887] ConvertOnnxGraph] convert nodes failed.
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\parser\onnx\onnx_model_parser.cc:768] Parse] convert onnx graph failed.
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\converter_funcgraph.cc:190] Load3rdModelToFuncgraph] Get funcGraph failed for fmk: 2
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\converter_funcgraph.cc:260] Build] Load model file failed!
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\converter.cc:1184] HandleGraphCommon] Build func graph failed
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\converter.cc:1139] Convert] Handle graph failed: -1 Common error code.
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\converter.cc:1332] RunConverter] Convert model failed
+[ERROR] LITE(30404,1,?):2026-12-16 19:30:42 [r0\mindspore-lite\mindspore-lite\tools\converter\cxx_api\converter.cc:317] Convert] Convert model failed, ret=Common error code.

@@ -1,0 +1,2 @@
+ERROR [mindspore-lite\tools\converter\converter_lite\main.cc:107] main] Convert failed. Ret: Common error code.
+Convert failed. Ret: Common error code.

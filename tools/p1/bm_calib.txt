@@ -1,0 +1,29 @@
+ModelPath = E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\mindir\det_s.ms
+ModelType = MindIR
+InDataPath = E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\det_input.bin
+GroupInfoFile = 
+ConfigFilePath = 
+InDataType = bin
+LoopCount = 3
+DeviceType = CPU
+AccuracyThreshold = 0.5
+CosineDistanceThreshold = -1.1
+WarmUpLoopCount = 1
+NumThreads = 4
+InterOpParallelNum = 1
+Fp16Priority = 0
+EnableParallel = 0
+calibDataPath = E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\det_expected.bin
+EnableGLTexture = 0
+cpuBindMode = HIGHER_CPU
+CalibDataType = FLOAT
+start unified benchmark run
+PrepareTime = 12.223 ms
+MarkAccuracy
+InData 0: 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 2.24891 
+ERROR [mindspore-lite\tools\benchmark\benchmark_base.cc:209] ReadTensorData] get data type failed.
+ERROR [mindspore-lite\tools\benchmark\benchmark_base.cc:176] ReadCalibData] Read tensor data failed, tensor name: 
+ERROR [mindspore-lite\tools\benchmark\benchmark_unified_api.cc:1095] ValidateOutputs] Read calib data error -1
+ERROR [mindspore-lite\tools\benchmark\benchmark_unified_api.cc:1608] GetBenchmarkResult] Run MarkAccuracy error: -1
+Run MarkAccuracy error: -1
+ERROR [mindspore-lite\tools\benchmark\run_benchmark.cc:78] RunBenchmark] Run Benchmark E:\∫Ë√…APP\Snap2Excel-PP\tools\p1\mindir\det_s.ms Failed : -1

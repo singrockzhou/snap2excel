@@ -1,0 +1,8 @@
+[MindIR] encoder 输出 (1, 256, 96), 27.7ms
+[对齐] encoder MindIR vs ORT max|diff| = 0.00005305
+[MindIR] step 循环 31 步 (eos), 11.1ms
+[对齐] step 循环 vs 原模型 max|diff| probs=0.00000555 bbox=0.00002967
+[结构] token 数 30: <tr> <td></td> <td></td> <td></td> <td></td> </tr> <tr> <td></td> <td></td> <td></td> <td></td> </tr> ...
+[端到端] HTML: <table><tr><td>姓名</td><td>产品</td><td>数量</td><td>金额</td></tr><tr><td>张三</td><td>笔记本</td><td>2</td><td>16.00</td></tr><tr><td>李四</td><td>签字笔</td><td>10</td><td>25.50</td></tr><tr><td
+[GT] 20 格全部比对（含结构空格），命中 20/20，GT 文本格 18
+PASS

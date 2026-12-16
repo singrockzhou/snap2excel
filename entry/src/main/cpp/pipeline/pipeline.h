@@ -1,0 +1,69 @@
+// pipeline.h —— 表格识别流水线总控（P4）。
+//
+// 完整流水线（P1+P2+P3 验证口径的 C++ 整合）：
+//   图片解码(stb) → det letterbox(352x640) → det_s.ms(DBNet)
+//   → DB 后处理(阈值/膨胀/连通域/unclip) → 文本框裁剪(+竖排旋转)
+//   → rec_s.ms(SVTR, 320 画布) + CTC 解码 → 488 画布预处理
+//   → slanet_encoder_s.ms + slanet_step_s.ms 自回归结构解码
+//   → 单元格分配 → 行列文本
+//
+// 双平台：
+//   OHOS NDK：模型/字典从应用沙箱目录加载（ModelManager 预先复制到位），
+//             MSLite 符号静态绑定 libmindspore_lite_ndk.so；
+//   Windows  ：同一份代码编译为 host 验证程序（tools/p4），动态加载
+//             libmindspore-lite.dll。
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "mslite_runner.h"
+#include "table_structure.h"
+
+namespace pipeline {
+
+struct PipelineResult {
+    std::vector<std::vector<std::string>> rows; // 二维单元格文本
+    int cols = 0;
+    long long costMs = 0;
+    std::string engine; // self-mslite / mock
+    std::string error;  // 非空 = 失败原因
+    // 诊断信息
+    int n_boxes = 0;   // det 文本框数
+    int n_steps = 0;   // 结构解码步数
+    double detMs = 0, recMs = 0, tableMs = 0;
+};
+
+class TablePipeline {
+public:
+    TablePipeline() = default;
+    ~TablePipeline() = default;
+    TablePipeline(const TablePipeline &) = delete;
+    TablePipeline &operator=(const TablePipeline &) = delete;
+
+    /** 加载 MSLite 运行时并构建 5 个模型（det/cls/rec/encoder/step）。
+     *  modelDir 需含：det_s.ms cls_s.ms rec_s.ms slanet_encoder_s.ms slanet_step_s.ms
+     *                ppocr_keys_v1.txt dict.txt
+     *  线程数默认 4（鸿蒙大核场景可调 3~4）。 */
+    bool Init(const std::string &modelDir, int thread_num = 4);
+
+    bool ready() const { return ready_; }
+    const std::string &initError() const { return init_err_; }
+
+    /** 识别一张图片（本地文件路径）。线程安全：外部需串行调用（NAPI 异步队列已保证）。 */
+    PipelineResult Recognize(const std::string &image_path);
+
+private:
+    bool ready_ = false;
+    std::string init_err_;
+    std::string model_dir_;
+    std::vector<std::string> rec_charset_; // 6623 项（ppocr_keys_v1.txt）
+    std::vector<std::string> dict_tokens_; // 48 项结构字典
+
+    mslite::MSContextHandle ctx_ = nullptr;
+    // Windows 运行时上 Destroy 不安全（P1 坑 7 / P3 实测），与验证程序一致：
+    // 模型随进程生命周期持有，不做显式销毁（OHOS 上亦建议随进程回收）。
+    mslite::Model det_, cls_, rec_, encoder_, step_;
+};
+
+} // namespace pipeline

@@ -1,0 +1,9 @@
+原模型: bbox (1, 32, 8), probs (1, 32, 50)
+encoder: features (1, 256, 96)
+step 循环: 31 步 (next_token=49)
+probs  max|diff| = 0.00000077
+bbox   max|diff| = 0.00000229
+PASS
+结构 token: <tr> <td></td> <td></td> <td></td> <td></td> </tr> <tr> <td></td> <td></td> <td></td> <td></td> </tr> <tr> <td></td> <td></td> <td></td> <td></td> </tr> <tr> <td></td> <td></td> <td></td> <td></td> </tr> <tr> <td></td> <td></td> <td></td> <td></td> </tr>
+平均置信度: 0.9974
+html 已存 structure_ref.html

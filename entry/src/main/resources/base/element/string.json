@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "Snap2Excel"
+    },
+    {
+      "name": "module_desc",
+      "value": "离线表格识别转 Excel 主模块"
+    },
+    {
+      "name": "ability_desc",
+      "value": "Snap2Excel 主能力"
+    }
+  ]
+}
