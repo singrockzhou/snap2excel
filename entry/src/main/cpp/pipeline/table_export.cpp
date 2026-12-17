@@ -222,14 +222,17 @@ void BuildSpanMaps(const PipelineResult &r, std::map<std::pair<int, int>, Anchor
 
 bool ExportXlsx(const PipelineResult &r, const std::string &path, std::string *err) {
     ZipWriter zip(path);
-    const std::string ct =
+    const bool styled = r.visual.valid && r.visual.n_cols > 0 && r.visual.n_rows > 0;
+    std::string ct =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
         "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
         "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
         "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
         "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
-        "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
-        "</Types>";
+        "<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>";
+    if (styled)
+        ct += "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>";
+    ct += "</Types>";
     const std::string rels =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
@@ -240,31 +243,152 @@ bool ExportXlsx(const PipelineResult &r, const std::string &path, std::string *e
         "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
         " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
         "<sheets><sheet name=\"Table\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>";
-    const std::string wbrels =
+    std::string wbrels =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
-        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"
-        "</Relationships>";
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>";
+    if (styled)
+        wbrels += "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>";
+    wbrels += "</Relationships>";
 
     const int n_cols = r.cols > 0 ? r.cols : 1;
     const size_t n_rows = r.rows.size() > 0 ? r.rows.size() : 1;
     // 清单4：整列纯数字长串按文本写（列语义判定，见 ComputeTextColumns）
     const std::set<int> text_cols = ComputeTextColumns(r);
+
+    // ---- P8 样式表（字体/填充/边框/对齐/数字格式）----
+    std::map<std::string, int> font_ids, fill_ids, xf_ids;
+    std::vector<std::string> font_xml, fill_xml, xf_xml;
+    auto GetFont = [&](bool bold, int sz, const std::string &color) {
+        const std::string key = std::string(bold ? "1" : "0") + "/" + std::to_string(sz) + "/" + color;
+        auto it = font_ids.find(key);
+        if (it != font_ids.end()) return it->second;
+        const int id = static_cast<int>(font_xml.size());
+        std::string f = "<font>";
+        if (bold) f += "<b/>";
+        f += "<sz val=\"" + std::to_string(sz) + "\"/>";
+        if (!color.empty()) f += "<color rgb=\"FF" + color + "\"/>";
+        f += "<name val=\"宋体\"/><family val=\"2\"/></font>";
+        font_xml.push_back(f);
+        font_ids[key] = id;
+        return id;
+    };
+    fill_xml.push_back("<fill><patternFill patternType=\"none\"/></fill>");
+    fill_xml.push_back("<fill><patternFill patternType=\"gray125\"/></fill>");
+    auto GetFill = [&](const std::string &bg) {
+        if (bg.empty()) return 0;
+        auto it = fill_ids.find(bg);
+        if (it != fill_ids.end()) return it->second;
+        const int id = static_cast<int>(fill_xml.size());
+        fill_xml.push_back("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF" + bg +
+                           "\"/><bgColor indexed=\"64\"/></patternFill></fill>");
+        fill_ids[bg] = id;
+        return id;
+    };
+    xf_xml.push_back("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>");
+    auto GetXf = [&](int fontId, int fillId, int borderId, bool numeric, int align, int indent) {
+        const std::string key = std::to_string(fontId) + "/" + std::to_string(fillId) + "/" +
+                                std::to_string(borderId) + "/" + (numeric ? "1" : "0") + "/" +
+                                std::to_string(align) + "/" + std::to_string(indent);
+        auto it = xf_ids.find(key);
+        if (it != xf_ids.end()) return it->second;
+        const int id = static_cast<int>(xf_xml.size());
+        std::string xf = "<xf numFmtId=\"" + std::string(numeric ? "164" : "0") + "\" fontId=\"" +
+                         std::to_string(fontId) + "\" fillId=\"" + std::to_string(fillId) +
+                         "\" borderId=\"" + std::to_string(borderId) +
+                         "\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" "
+                         "applyNumberFormat=\"1\" applyAlignment=\"1\">";
+        const char *h = align == 1 ? "center" : align == 2 ? "right" : "left";
+        xf += "<alignment horizontal=\"" + std::string(h) + "\" vertical=\"center\"";
+        if (align == 0 && indent > 0) xf += " indent=\"" + std::to_string(indent) + "\"";
+        xf += "/></xf>";
+        xf_xml.push_back(xf);
+        xf_ids[key] = id;
+        return id;
+    };
+    if (styled) GetFont(false, 11, "000000"); // 默认字体 id=0
+
+    // 规范化数字串 → 纯数字（<v> 用）
+    auto PlainNumber = [](const std::string &cell, std::string *plain) {
+        std::string t;
+        for (char c : cell) {
+            if (c == ' ' || c == ',') continue;
+            if ((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+') t += c;
+            else return false;
+        }
+        if (t.empty()) return false;
+        bool dig = false;
+        for (char c : t)
+            if (c >= '0' && c <= '9') dig = true;
+        if (!dig) return false;
+        *plain = t;
+        return true;
+    };
+
     std::string sh = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                      "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
-                     "<dimension ref=\"A1:" + ColRef(n_cols) + std::to_string(n_rows) + "\"/><sheetData>";
+                     "<dimension ref=\"A1:" + ColRef(n_cols) + std::to_string(n_rows) + "\"/>";
+    if (styled) {
+        sh += "<sheetViews><sheetView workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"13.5\"/>";
+        sh += "<cols>";
+        for (int c = 0; c < n_cols && c < static_cast<int>(r.visual.col_w.size()); ++c) {
+            const double px = static_cast<double>(r.visual.col_w[static_cast<size_t>(c)]);
+            double w = (px - 5.0) / 7.0;
+            if (w < 4.0) w = 4.0;
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%.1f", w);
+            sh += "<col min=\"" + std::to_string(c + 1) + "\" max=\"" + std::to_string(c + 1) +
+                  "\" width=\"" + buf + "\" customWidth=\"1\"/>";
+        }
+        sh += "</cols>";
+    }
+    sh += "<sheetData>";
     for (size_t ri = 0; ri < r.rows.size(); ++ri) {
-        sh += "<row r=\"" + std::to_string(ri + 1) + "\">";
-        for (size_t ci = 0; ci < r.rows[ri].size() && ci < static_cast<size_t>(n_cols); ++ci) {
-            const std::string &cell = r.rows[ri][ci];
-            // 稠密网格中被合并覆盖的位置为空串，天然跳过；合并语义由 mergeCells 表达
+        std::string rowattr = "<row r=\"" + std::to_string(ri + 1) + "\"";
+        if (styled && ri < r.visual.row_h.size()) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%.1f",
+                          static_cast<double>(r.visual.row_h[ri]) * 0.75);
+            rowattr += " ht=\"" + std::string(buf) + "\" customHeight=\"1\"";
+        }
+        rowattr += ">";
+        sh += rowattr;
+        for (size_t ci = 0; ci < static_cast<size_t>(n_cols); ++ci) {
+            const std::string cell = ci < r.rows[ri].size() ? r.rows[ri][ci] : std::string();
             const std::string ref = ColRef(static_cast<int>(ci) + 1) + std::to_string(ri + 1);
-            double num = 0;
-            if (text_cols.count(static_cast<int>(ci)) == 0 && IsNumberCell(cell, &num)) {
-                sh += "<c r=\"" + ref + "\"><v>" + cell + "</v></c>";
+            std::string plain;
+            const bool is_num =
+                text_cols.count(static_cast<int>(ci)) == 0 && !cell.empty() &&
+                PlainNumber(cell, &plain);
+            if (!styled) {
+                double num = 0;
+                if (text_cols.count(static_cast<int>(ci)) == 0 && IsNumberCell(cell, &num)) {
+                    sh += "<c r=\"" + ref + "\"><v>" + cell + "</v></c>";
+                } else if (!cell.empty()) {
+                    sh += "<c r=\"" + ref + "\" t=\"inlineStr\"><is><t xml:space=\"preserve\">" +
+                          XmlEscape(cell) + "</t></is></c>";
+                }
+                continue;
+            }
+            const size_t vi = ri * static_cast<size_t>(n_cols) + ci;
+            const CellVisual &cv = vi < r.visual.cells.size() ? r.visual.cells[vi] : CellVisual();
+            const int fontId = GetFont(cv.bold, cv.font_pt > 0 ? cv.font_pt : 10,
+                                       cv.fg.empty() ? "000000" : cv.fg);
+            const int fillId = GetFill(cv.bg);
+            const int borderId = (r.visual.header_row >= 0 &&
+                                  static_cast<int>(ri) >= r.visual.header_row)
+                                     ? 1
+                                     : 0;
+            const int xf = GetXf(fontId, fillId, borderId, is_num, cv.align, cv.indent);
+            const std::string sattr = " s=\"" + std::to_string(xf) + "\"";
+            if (is_num) {
+                sh += "<c r=\"" + ref + "\"" + sattr + "><v>" + plain + "</v></c>";
             } else if (!cell.empty()) {
-                sh += "<c r=\"" + ref + "\" t=\"inlineStr\"><is><t xml:space=\"preserve\">" +
-                      XmlEscape(cell) + "</t></is></c>";
+                sh += "<c r=\"" + ref + "\"" + sattr +
+                      " t=\"inlineStr\"><is><t xml:space=\"preserve\">" + XmlEscape(cell) +
+                      "</t></is></c>";
+            } else {
+                sh += "<c r=\"" + ref + "\"" + sattr + "/>";
             }
         }
         sh += "</row>";
@@ -300,6 +424,27 @@ bool ExportXlsx(const PipelineResult &r, const std::string &path, std::string *e
     zip.Add("xl/workbook.xml", wb);
     zip.Add("xl/_rels/workbook.xml.rels", wbrels);
     zip.Add("xl/worksheets/sheet1.xml", sh);
+    if (styled) {
+        std::string st = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                         "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+                         "<numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"#,##0.00\"/></numFmts>";
+        st += "<fonts count=\"" + std::to_string(font_xml.size()) + "\">";
+        for (const auto &f : font_xml) st += f;
+        st += "</fonts><fills count=\"" + std::to_string(fill_xml.size()) + "\">";
+        for (const auto &f : fill_xml) st += f;
+        st += "</fills><borders count=\"2\">"
+              "<border><left/><right/><top/><bottom/><diagonal/></border>"
+              "<border><left style=\"thin\"><color rgb=\"FF000000\"/></left>"
+              "<right style=\"thin\"><color rgb=\"FF000000\"/></right>"
+              "<top style=\"thin\"><color rgb=\"FF000000\"/></top>"
+              "<bottom style=\"thin\"><color rgb=\"FF000000\"/></bottom><diagonal/></border>"
+              "</borders>";
+        st += "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>";
+        st += "<cellXfs count=\"" + std::to_string(xf_xml.size()) + "\">";
+        for (const auto &x : xf_xml) st += x;
+        st += "</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>";
+        zip.Add("xl/styles.xml", st);
+    }
     return zip.Finish(err);
 }
 

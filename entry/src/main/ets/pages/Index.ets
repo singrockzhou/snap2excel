@@ -91,7 +91,7 @@ struct Index {
       : '离线表格识别 · 转Excel / Word / PDF')
       .fontSize(13)
       .fontColor('#888888')
-    Text('v0.6.4 · P7 英文识别')
+    Text('v0.6.5 · P8 表格样式还原')
       .fontSize(11)
       .fontColor('#AAAAAA')
 

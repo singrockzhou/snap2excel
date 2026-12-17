@@ -50,10 +50,31 @@ struct DocParagraph {
     float height = 0;      // 首行文本高度（字号依据）
 };
 
+/** 表格单元格视觉样式（P8：从原图采样/推断，供 XLSX 还原格式）。 */
+struct CellVisual {
+    std::string bg;   // 背景填充 RRGGBB（空 = 无填充）
+    std::string fg;   // 文字颜色 RRGGBB（空 = 默认黑）
+    bool bold = false;
+    int align = -1;   // -1 默认, 0 左, 1 居中, 2 右
+    int indent = 0;   // 左缩进级别
+    int font_pt = 0;  // 字号（0 = 默认）
+    bool numeric = false; // 数值单元格（#,##0.00）
+};
+
+/** 表格版式样式集合（仅表格模式且检测到网格线/单元格几何时有效）。 */
+struct SheetVisual {
+    bool valid = false;
+    int n_cols = 0, n_rows = 0;
+    std::vector<float> col_w, row_h;   // 像素列宽/行高
+    std::vector<CellVisual> cells;     // n_rows * n_cols
+    int header_row = -1;
+};
+
 struct PipelineResult {
     std::vector<std::vector<std::string>> rows; // 稠密二维网格（合并覆盖位置为空串）
     int cols = 0;                               // 网格列数（n_cols）
     std::vector<CellInfo> cells;                // 锚点单元格（结构顺序）
+    SheetVisual visual;                         // 表格样式（P8）
     // 文档模式（is_doc=true 时有效；rows/cells 为每段一行的单列网格，保序）
     bool is_doc = false;
     std::vector<DocParagraph> paragraphs;

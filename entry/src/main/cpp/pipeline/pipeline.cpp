@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <map>
 #include <cstdlib>
 
 #include "imgproc.h"
@@ -26,11 +28,181 @@ struct RecPosChar {
     float t; // 时间步中心（0..t_len-1）
 };
 
+/** rec 输入预处理（P8 实验）：按环境变量 S2E_REC_PREP 选择模式（默认 0=关闭）
+ *  bit0: 背景归一（亮底黑字→白底黑字拉伸；暗底亮字→反相拉伸）
+ *  bit1: 四周补白边（pad = max(2, h/6)）
+ */
+Image PrepRecCrop(const Image &crop, int mode_override = -1) {
+    int mode = mode_override;
+    if (mode < 0) {
+        const char *e = std::getenv("S2E_REC_PREP");
+        mode = e ? std::atoi(e) : 0;
+    }
+    if (mode == 0 || !crop.ok()) return crop;
+    Image img = crop;
+    if (mode & 1) {
+        // 亮度直方图
+        std::vector<int> hist(256, 0);
+        for (size_t i = 0; i < img.data.size(); i += 3) {
+            const int lum = (img.data[i] * 29 + img.data[i + 1] * 150 + img.data[i + 2] * 77) >> 8;
+            ++hist[static_cast<size_t>(lum)];
+        }
+        const int total = img.w * img.h;
+        auto Pct = [&](float p) {
+            int acc = 0;
+            const int target = static_cast<int>(p * total);
+            for (int v = 0; v < 256; ++v) {
+                acc += hist[static_cast<size_t>(v)];
+                if (acc >= target) return v;
+            }
+            return 255;
+        };
+        const int p2 = Pct(0.02f), p10 = Pct(0.10f), p50 = Pct(0.50f), p85 = Pct(0.85f),
+                  p98 = Pct(0.98f);
+        if (p50 < 195 && p98 > 215) {
+            // 暗底亮字 → 反相拉伸：背景(p50)→255，亮字→0
+            const float den = std::max(1.0f, 255.0f - static_cast<float>(p50));
+            for (size_t i = 0; i < img.data.size(); ++i) {
+                float v = 255.0f * (255.0f - static_cast<float>(img.data[i])) / den;
+                img.data[i] = static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, v)));
+            }
+        } else {
+            // 亮底黑字 → 拉伸：墨色(p10)→0，背景(p85)→255
+            const float lo = static_cast<float>(p2);
+            const float hi = std::max(lo + 1.0f, static_cast<float>(p85));
+            for (size_t i = 0; i < img.data.size(); ++i) {
+                float v = 255.0f * (static_cast<float>(img.data[i]) - lo) / (hi - lo);
+                img.data[i] = static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, v)));
+            }
+        }
+    }
+    if (mode & 4) {
+        // 去表格网格线：整行/整列几乎全暗（≥80% 像素）视为网格线，涂白
+        auto LumAt = [&](int x, int y) {
+            const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+            return (p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8;
+        };
+        for (int y = 0; y < img.h; ++y) {
+            int dark = 0;
+            for (int x = 0; x < img.w; ++x)
+                if (LumAt(x, y) < 130) ++dark;
+            if (dark * 5 >= img.w * 4) {
+                for (int x = 0; x < img.w; ++x) {
+                    uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                    p[0] = p[1] = p[2] = 255;
+                }
+            }
+        }
+        for (int x = 0; x < img.w; ++x) {
+            int dark = 0;
+            for (int y = 0; y < img.h; ++y)
+                if (LumAt(x, y) < 130) ++dark;
+            if (dark * 5 >= img.h * 4) {
+                for (int y = 0; y < img.h; ++y) {
+                    uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                    p[0] = p[1] = p[2] = 255;
+                }
+            }
+        }
+    }
+    if (mode & 16) {
+        // 去网格线后按墨迹外接框紧裁（+1px 边距）：让小字占满 48 高画布
+        auto LumAt = [&](int x, int y) {
+            const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+            return (p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8;
+        };
+        for (int y = 0; y < img.h; ++y) {
+            int dark = 0;
+            for (int x = 0; x < img.w; ++x)
+                if (LumAt(x, y) < 130) ++dark;
+            if (dark * 5 >= img.w * 4)
+                for (int x = 0; x < img.w; ++x) {
+                    uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                    p[0] = p[1] = p[2] = 255;
+                }
+        }
+        for (int x = 0; x < img.w; ++x) {
+            int dark = 0;
+            for (int y = 0; y < img.h; ++y)
+                if (LumAt(x, y) < 130) ++dark;
+            if (dark * 5 >= img.h * 4)
+                for (int y = 0; y < img.h; ++y) {
+                    uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                    p[0] = p[1] = p[2] = 255;
+                }
+        }
+        int x0 = img.w, x1 = -1, y0 = img.h, y1 = -1;
+        for (int y = 0; y < img.h; ++y)
+            for (int x = 0; x < img.w; ++x)
+                if (LumAt(x, y) < 150) {
+                    x0 = std::min(x0, x); x1 = std::max(x1, x);
+                    y0 = std::min(y0, y); y1 = std::max(y1, y);
+                }
+        if (x1 > x0 && y1 > y0) {
+            const char *me = std::getenv("S2E_REC_MARGIN");
+            const int mv = me ? std::atoi(me) : 1;
+            const int mx = std::max(0, mv), my = std::max(0, mv);
+            x0 = std::max(0, x0 - mx); x1 = std::min(img.w - 1, x1 + mx);
+            y0 = std::max(0, y0 - my); y1 = std::min(img.h - 1, y1 + my);
+            Image out;
+            out.w = x1 - x0 + 1;
+            out.h = y1 - y0 + 1;
+            out.data.resize(static_cast<size_t>(out.w) * out.h * 3);
+            for (int y = 0; y < out.h; ++y)
+                std::memcpy(out.data.data() + static_cast<size_t>(y) * out.w * 3,
+                            img.data.data() + (static_cast<size_t>(y + y0) * img.w + x0) * 3,
+                            static_cast<size_t>(out.w) * 3);
+            img = std::move(out);
+        }
+    }
+    if (mode & 32) {
+        img = imgproc::ResizeBilinear(img, img.w * 2, img.h * 2);
+    }
+    if (mode & 64) {
+        img = imgproc::ResizeBilinear(img, img.w * 3, img.h * 3);
+    }
+    if (mode & 8) {
+        // 3x3 锐化（unsharp：中心 5，四邻 -1）
+        Image out = img;
+        for (int y = 1; y + 1 < img.h; ++y) {
+            for (int x = 1; x + 1 < img.w; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const int idx = (y * img.w + x) * 3 + c;
+                    const int center = img.data[static_cast<size_t>(idx)];
+                    const int nb = img.data[static_cast<size_t>(idx - 3)] +
+                                   img.data[static_cast<size_t>(idx + 3)] +
+                                   img.data[static_cast<size_t>(idx - img.w * 3)] +
+                                   img.data[static_cast<size_t>(idx + img.w * 3)];
+                    const int v = 5 * center - nb;
+                    out.data[static_cast<size_t>(idx)] =
+                        static_cast<uint8_t>(std::max(0, std::min(255, v)));
+                }
+            }
+        }
+        img = std::move(out);
+    }
+    if (mode & 2) {
+        const int pad = std::max(2, img.h / 6);
+        Image out;
+        out.w = img.w + 2 * pad;
+        out.h = img.h + 2 * pad;
+        out.data.assign(static_cast<size_t>(out.w) * out.h * 3, 255);
+        for (int y = 0; y < img.h; ++y)
+            std::memcpy(out.data.data() + (static_cast<size_t>(y + pad) * out.w + pad) * 3,
+                        img.data.data() + static_cast<size_t>(y) * img.w * 3,
+                        static_cast<size_t>(img.w) * 3);
+        img = std::move(out);
+    }
+    return img;
+}
+
 bool RecOncePos(mslite::Model &rec, const Image &crop, const std::vector<std::string> &charset,
-                std::vector<RecPosChar> *chars, int *rw, int *t_len, std::string *err) {
+                std::vector<RecPosChar> *chars, int *rw, int *t_len, std::string *err,
+                int prep_mode = -1, float *conf = nullptr) {
+    const Image prepped = PrepRecCrop(crop, prep_mode);
     std::vector<float> in;
     int rw_local = 0;
-    ocr::RecPostprocessor::Preprocess(crop, &in, &rw_local);
+    ocr::RecPostprocessor::Preprocess(prepped, &in, &rw_local);
     std::vector<mslite::Model::OutputBuffer> outs;
     if (!rec.Run({{0, in.data()}}, &outs, err) || outs.empty()) return false;
     const mslite::TensorInfo &oi = outs[0].info;
@@ -59,6 +231,8 @@ bool RecOncePos(mslite::Model &rec, const Image &crop, const std::vector<std::st
     };
     int prev = -1;      // 上一步 argmax（CTC 折叠）
     int prev_char = 0;  // 上一个非 blank 字符（可跨多个 blank 步）
+    float prob_sum = 0.0f;
+    int prob_cnt = 0;
     for (int t = 0; t < T; ++t) {
         const int b = best[static_cast<size_t>(t)];
         const float *row = logits + static_cast<size_t>(t) * C;
@@ -78,6 +252,8 @@ bool RecOncePos(mslite::Model &rec, const Image &crop, const std::vector<std::st
                     rc.ch = " ";
                     rc.t = static_cast<float>(t) + 0.5f;
                     chars->push_back(std::move(rc));
+                    prob_sum += row[sp_idx];
+                    ++prob_cnt;
                 }
             }
             prev = 0;
@@ -90,12 +266,16 @@ bool RecOncePos(mslite::Model &rec, const Image &crop, const std::vector<std::st
                 rc.ch = charset[static_cast<size_t>(idx)];
                 rc.t = static_cast<float>(t) + 0.5f;
                 chars->push_back(std::move(rc));
+                prob_sum += row[b];
+                ++prob_cnt;
             } else if (idx == static_cast<int>(charset.size())) {
                 // 空格类（use_space_char）：保留位置，供英文词间距与分段拼接
                 RecPosChar rc;
                 rc.ch = " ";
                 rc.t = static_cast<float>(t) + 0.5f;
                 chars->push_back(std::move(rc));
+                prob_sum += row[b];
+                ++prob_cnt;
             }
         }
         prev = b;
@@ -103,6 +283,7 @@ bool RecOncePos(mslite::Model &rec, const Image &crop, const std::vector<std::st
     }
     if (rw) *rw = rw_local;
     if (t_len) *t_len = T;
+    if (conf) *conf = prob_cnt > 0 ? prob_sum / static_cast<float>(prob_cnt) : 0.0f;
     return true;
 }
 
@@ -131,6 +312,10 @@ int FindValleyX(const Image &crop, int lo, int hi, int target) {
     if (best_cnt > std::max(3, crop.h / 4)) return target;
     return best_x;
 }
+// P8：财报/表格词表纠错（定义见文件后部）
+std::string CorrectLabelText(const std::string &text);
+int LexiconDistance(const std::string &text);
+
 /** 空白规范化（P7）：
  *  - 连续空格折叠为一个、去首尾空格；
  *  - 中文/全角字符之间的空格删除（rec 空格类在汉字间偶发激活，
@@ -237,7 +422,57 @@ std::string RecLineText(mslite::Model &rec, const Image &crop,
     // ---- 2. 逐段识别（带字位置）----
     for (RecSeg &s : segs) {
         const Image seg = imgproc::CropRect(crop, s.x0, 0, s.w, crop.h);
-        if (!RecOncePos(rec, seg, charset, &s.chars, &s.content_w, &s.t_len, err)) return "";
+        if (segs.size() == 1 && seg.h > 22) {
+            // 大字单段行（普通表格/文档）：保持原图单次识别
+            if (!RecOncePos(rec, seg, charset, &s.chars, &s.content_w, &s.t_len, err)) return "";
+        } else if (segs.size() == 1) {
+            // P8：单段行（表格单元格等小字）用两种预处理各识一次——
+            //   A 原图；B 去网格线 + 紧裁墨迹（小字更清晰）。
+            // 选择：词表距离更小者优先（财报标签可被词表纠正的读数更可信），
+            // 距离相同取平均置信度高者；纯数字/英文等无词表项按置信度。
+            std::vector<RecPosChar> c0, c1;
+            int rw0 = 0, t0 = 0, rw1 = 0, t1 = 0;
+            float cf0 = 0, cf1 = 0;
+            if (!RecOncePos(rec, seg, charset, &c0, &rw0, &t0, err, 0, &cf0)) return "";
+            const char *vbe = std::getenv("S2E_REC_VARIANT_B");
+            const int vbm = vbe ? std::atoi(vbe) : 16;
+            const bool ok1 = RecOncePos(rec, seg, charset, &c1, &rw1, &t1, err, vbm, &cf1);
+            auto JoinChars = [](const std::vector<RecPosChar> &v) {
+                std::string r;
+                for (const RecPosChar &c : v) r += c.ch;
+                return NormalizeSpaces(r);
+            };
+            bool take1 = false;
+            if (ok1) {
+                const std::string s0 = JoinChars(c0), s1 = JoinChars(c1);
+                const int d0 = LexiconDistance(s0), d1 = LexiconDistance(s1);
+                if (d0 >= 1000 && d1 >= 1000) {
+                    // 非词表文本：数字/英文优先紧裁变体 B（小字数字更稳）；
+                    // 普通中文文本（文档句子/标题）保持原图变体 A，避免紧裁引入误差
+                    bool has_cjk = false;
+                    for (const unsigned char ch : s0)
+                        if (ch >= 0xE4) has_cjk = true;
+                    for (const unsigned char ch : s1)
+                        if (ch >= 0xE4) has_cjk = true;
+                    take1 = !has_cjk;
+                } else if (d1 < d0) {
+                    take1 = true;
+                } else if (d1 == d0) {
+                    take1 = cf1 > cf0;
+                }
+            }
+            if (take1) {
+                s.chars = std::move(c1);
+                s.content_w = rw1;
+                s.t_len = t1;
+            } else {
+                s.chars = std::move(c0);
+                s.content_w = rw0;
+                s.t_len = t0;
+            }
+        } else {
+            if (!RecOncePos(rec, seg, charset, &s.chars, &s.content_w, &s.t_len, err)) return "";
+        }
     }
     // ---- 3. 各段字符带行内 x 与「离裁切边缘距离」----
     // 时间步 t → 画布 x_in = t * kRecW / t_len；画布内容宽 content_w 对应段宽 w。
@@ -428,6 +663,635 @@ std::string RecLineText(mslite::Model &rec, const Image &crop,
         if (BlankRunX(merged[i].x, merged[i + 1].x) >= cjk_gap_min) out += ' ';
     }
     return NormalizeSpaces(out);
+}
+
+
+// ==================== P8：表格文本后处理 + 版式样式采样 ====================
+
+// ---- 数值文本规范化（千分位/小数点混淆、识别空格）----
+// 输入如 "2. 203, 391. 30" / "2.333,535.93" → canonical "2,203,391.30"，
+// plain "2203391.30"（写 <v> 用）。仅接受形如金额/数字的串。
+bool ParseNumericText(const std::string &in, std::string *canonical, std::string *plain) {
+    std::string src = in;
+    for (size_t p = src.find("，"); p != std::string::npos; p = src.find("，", p))
+        src.replace(p, 3, ",");
+    for (size_t p = src.find("。"); p != std::string::npos; p = src.find("。", p))
+        src.replace(p, 3, ".");
+    std::string t;
+    for (char c : src) {
+        if (c == ' ') continue;
+        if ((c >= '0' && c <= '9') || c == ',' || c == '.' || c == '-' || c == '+') t += c;
+        else return false;
+    }
+    if (t.empty()) return false;
+    size_t i = 0;
+    bool neg = false;
+    if (t[0] == '-' || t[0] == '+') {
+        neg = t[0] == '-';
+        i = 1;
+    }
+    std::string body = t.substr(i);
+    if (body.empty()) return false;
+    // 末段两位数字 → 小数部分；其余分隔符视为千分位
+    const size_t last = body.find_last_of(".,");
+    std::string intp, dec;
+    if (last != std::string::npos && body.size() - last - 1 == 2) {
+        intp = body.substr(0, last);
+        dec = body.substr(last + 1);
+    } else {
+        intp = body;
+    }
+    std::string intd;
+    for (char c : intp) {
+        if (c >= '0' && c <= '9') intd += c;
+        else if (c != ',' && c != '.') return false;
+    }
+    if (intd.empty() || intd.size() > 13) return false;
+    for (char c : dec)
+        if (c < '0' || c > '9') return false;
+    // 至少含一个分隔符才当作格式化数字（纯小整数走原 IsNumberCell 逻辑）
+    if (last == std::string::npos && intd.size() < 4) return false;
+    // 去前导零（保留单个 0）
+    size_t nz = 0;
+    while (nz + 1 < intd.size() && intd[nz] == '0') ++nz;
+    intd = intd.substr(nz);
+    std::string can;
+    if (neg) can += "-";
+    for (size_t k = 0; k < intd.size(); ++k) {
+        if (k > 0 && (intd.size() - k) % 3 == 0) can += ",";
+        can += intd[k];
+    }
+    std::string pl = neg ? "-" : "";
+    pl += intd;
+    if (!dec.empty()) {
+        can += "." + dec;
+        pl += "." + dec;
+    }
+    if (canonical) *canonical = can;
+    if (plain) *plain = pl;
+    return true;
+}
+
+void NormalizeNumericCells(PipelineResult *res) {
+    for (auto &row : res->rows) {
+        for (auto &cell : row) {
+            std::string can, pl;
+            if (ParseNumericText(cell, &can, &pl)) cell = can;
+        }
+    }
+    for (auto &c : res->cells) {
+        std::string can, pl;
+        if (ParseNumericText(c.text, &can, &pl)) c.text = can;
+    }
+}
+
+// ---- 财报/通用表格词表纠错（P8）：OCR 近形字误识按编辑距离吸附到标准词条 ----
+// 只对纯中文（可含括号/冒号）标签生效，且要求唯一最佳匹配，避免误改普通文本。
+static const char *const kLexicon[] = {
+    // 资产负债表
+    "资产", "负债", "净资产", "所有者权益", "流动资产", "非流动资产", "流动负债", "非流动负债",
+    "货币资金", "交易性金融资产", "衍生金融资产", "应收票据", "应收账款", "应收款项融资",
+    "预付款项", "应收利息", "应收股利", "其他应收款", "存货", "合同资产", "持有待售资产",
+    "一年内到期的非流动资产", "其他流动资产", "流动资产合计",
+    "可供出售金融资产", "持有至到期投资", "债权投资", "其他债权投资", "长期应收款",
+    "长期股权投资", "其他权益工具投资", "其他非流动金融资产", "投资性房地产", "固定资产",
+    "在建工程", "工程物资", "固定资产清理", "生产性生物资产", "油气资产", "使用权资产",
+    "无形资产", "开发支出", "商誉", "长期待摊费用", "递延所得税资产", "其他非流动资产",
+    "非流动资产合计", "资产总计",
+    "短期借款", "交易性金融负债", "衍生金融负债", "应付票据", "应付账款", "预收款项",
+    "合同负债", "应付职工薪酬", "应交税费", "应付利息", "应付股利", "其他应付款",
+    "一年内到期的非流动负债", "其他流动负债", "流动负债合计",
+    "长期借款", "应付债券", "租赁负债", "长期应付款", "专项应付款", "预计负债",
+    "递延所得税负债", "其他非流动负债", "非流动负债合计", "负债合计",
+    "实收资本（或股本）", "实收资本", "股本", "其他权益工具", "资本公积", "减：库存股",
+    "其他综合收益", "专项储备", "盈余公积", "未分配利润", "净资产合计",
+    "负债和净资产总计", "负债和所有者权益总计", "负债和股东权益总计",
+    // 利润表
+    "营业收入", "营业成本", "税金及附加", "销售费用", "管理费用", "研发费用", "财务费用",
+    "利息费用", "利息收入", "其他收益", "投资收益", "公允价值变动收益", "信用减值损失",
+    "资产减值损失", "资产处置收益", "营业利润", "营业外收入", "营业外支出", "利润总额",
+    "所得税费用", "净利润", "归属于母公司所有者的净利润", "少数股东损益", "基本每股收益",
+    "稀释每股收益", "综合收益总额",
+    // 通用表头/项目
+    "期末余额", "年初余额", "本期金额", "上期金额", "期末数", "年初数", "本期发生额",
+    "上期发生额", "项目", "行次", "附注", "备注", "序号", "名称", "合计", "小计", "总计",
+    "编制单位", "单位：元", "单位：万元", "负债和净资产", "负债和所有者权益",
+};
+
+std::vector<std::string> Utf8Chars(const std::string &s) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > s.size()) len = 1;
+        out.push_back(s.substr(i, len));
+        i += len;
+    }
+    return out;
+}
+
+int EditDistance(const std::vector<std::string> &a, const std::vector<std::string> &b) {
+    const int n = static_cast<int>(a.size()), m = static_cast<int>(b.size());
+    std::vector<int> prev(static_cast<size_t>(m + 1)), cur(static_cast<size_t>(m + 1));
+    for (int j = 0; j <= m; ++j) prev[static_cast<size_t>(j)] = j;
+    for (int i = 1; i <= n; ++i) {
+        cur[0] = i;
+        for (int j = 1; j <= m; ++j) {
+            const int sub = prev[static_cast<size_t>(j - 1)] +
+                            (a[static_cast<size_t>(i - 1)] == b[static_cast<size_t>(j - 1)] ? 0 : 1);
+            cur[static_cast<size_t>(j)] =
+                std::min(std::min(sub, prev[static_cast<size_t>(j)] + 1),
+                         cur[static_cast<size_t>(j - 1)] + 1);
+        }
+        std::swap(prev, cur);
+    }
+    return prev[static_cast<size_t>(m)];
+}
+
+bool IsSubsequence(const std::vector<std::string> &sub, const std::vector<std::string> &full) {
+    size_t i = 0;
+    for (const auto &ch : full)
+        if (i < sub.size() && sub[i] == ch) ++i;
+    return i == sub.size();
+}
+
+std::string CorrectLabelText(const std::string &text) {
+    std::string pre = text;
+    // 日期末字纠正：2026年6月30月 → 2026年6月30日（两处"月"）
+    if (pre.size() >= 3 && pre.compare(pre.size() - 3, 3, "月") == 0 && pre.find("年") != std::string::npos) {
+        const size_t last = pre.rfind("月");
+        if (last >= 3 && pre.rfind("月", last - 3) != std::string::npos)
+            pre = pre.substr(0, last) + "日";
+    }
+    // "编制单位：" 前缀近形纠正（缓制单位/组例单位 等）
+    {
+        size_t cp = pre.find("：");
+        size_t cplen = 3;
+        if (cp == std::string::npos) {
+            cp = pre.find(":");
+            cplen = 1;
+        }
+        if (cp != std::string::npos && cp >= 6 && cp <= 12) {
+            const std::vector<std::string> a = Utf8Chars(pre.substr(0, cp));
+            if (a.size() == 4 && EditDistance(a, Utf8Chars("编制单位")) <= 2)
+                pre = "编制单位：" + pre.substr(cp + cplen);
+        }
+    }
+    const std::string &src = pre;
+    // 含 ASCII 字母/数字的串不参与（数字列/混合文本）
+    for (const unsigned char c : src)
+        if (c < 0x80 && c != ' ' && c != ':' && c != '(' && c != ')' && c != '.' && c != '/') return pre;
+    std::string t;
+    for (char c : src) {
+        if (c == ' ') continue;
+        if (c == '(') { t += "（"; continue; }
+        if (c == ')') { t += "）"; continue; }
+        if (c == ':') { t += "："; continue; }
+        t += c;
+    }
+    const bool has_colon = t.size() >= 3 && t.compare(t.size() - 3, 3, "：") == 0;
+    std::string core = t;
+    if (has_colon) core = core.substr(0, core.size() - 3);
+    if (core.empty()) return pre;
+    const std::vector<std::string> a = Utf8Chars(core);
+    const int L = static_cast<int>(a.size());
+    if (L < 2) return pre;
+    // 仅含汉字/括号的词条匹配
+    int best_d = 1e9, second_d = 1e9;
+    const char *best = nullptr;
+    const char *sub_best = nullptr;
+    int sub_len = 1e9;
+    for (const char *entry : kLexicon) {
+        const std::vector<std::string> b = Utf8Chars(entry);
+        const int d = EditDistance(a, b);
+        if (d < best_d) {
+            second_d = best_d;
+            best_d = d;
+            best = entry;
+        } else if (d < second_d) {
+            second_d = d;
+        }
+        if (d > 0 && static_cast<int>(b.size()) <= 8 && static_cast<int>(b.size()) - L >= 1 &&
+            static_cast<int>(b.size()) - L <= 2 && IsSubsequence(a, b)) {
+            if (static_cast<int>(b.size()) < sub_len) {
+                sub_len = static_cast<int>(b.size());
+                sub_best = entry;
+            } else if (static_cast<int>(b.size()) == sub_len && sub_best && strcmp(sub_best, entry) != 0) {
+                sub_best = nullptr; // 同长度多候选 → 放弃
+            }
+        }
+    }
+    const int limit = L <= 2 ? 1 : (L <= 4 ? 2 : (L <= 9 ? 3 : 4));
+    const char *pick = nullptr;
+    if (best && best_d == 0) return pre; // 已精确命中（含前缀/日期纠正）
+    if (best && best_d <= limit && second_d > best_d) pick = best;
+    else if (sub_best) pick = sub_best;
+    if (!pick) return pre;
+    std::string out = pick;
+    if (has_colon) out += "：";
+    return out;
+}
+
+// 词表最近编辑距离（非中文标签/无词表项返回大值）
+int LexiconDistance(const std::string &text) {
+    for (const unsigned char c : text)
+        if (c < 0x80 && c != ' ' && c != ':' && c != '(' && c != ')' && c != '.' && c != '/')
+            return 1000;
+    std::string t;
+    for (char c : text) {
+        if (c == ' ') continue;
+        if (c == '(') { t += "（"; continue; }
+        if (c == ')') { t += "）"; continue; }
+        if (c == ':') { t += "："; continue; }
+        t += c;
+    }
+    if (t.size() >= 3 && t.compare(t.size() - 3, 3, "：") == 0) t = t.substr(0, t.size() - 3);
+    if (t.empty()) return 1000;
+    const std::vector<std::string> a = Utf8Chars(t);
+    if (a.size() < 2) return 1000;
+    int best = 1000;
+    for (const char *entry : kLexicon) {
+        const int d = EditDistance(a, Utf8Chars(entry));
+        if (d < best) best = d;
+    }
+    return best;
+}
+
+bool IsCjkOnlyText(const std::string &t) {
+    bool cjk = false;
+    for (const unsigned char c : t) {
+        if (c < 0x80) {
+            if (c != ' ' && c != ':' && c != '(' && c != ')' && c != '.' && c != '/') return false;
+        } else if (c >= 0xE4) {
+            cjk = true;
+        }
+    }
+    return cjk;
+}
+
+void CorrectTableLabels(PipelineResult *res) {
+    // 词表纠错按列门控：仅对"财报/标准表格标签列"启用——该列 ≥25% 的中文单元格
+    // 原始读数已与词表距离 ≤1（说明整列是标准条目，如资产负债表左右两列），
+    // 避免普通商品/人名表格里的近形词被误吸附（如"笔记本"→"股本"）。
+    const int nc = res->cols;
+    std::vector<bool> col_fin(static_cast<size_t>(std::max(nc, 1)), false);
+    for (int c = 0; c < nc; ++c) {
+        int cjk = 0, hit = 0;
+        for (const auto &row : res->rows) {
+            if (static_cast<size_t>(c) >= row.size()) continue;
+            const std::string &t = row[static_cast<size_t>(c)];
+            if (t.empty() || !IsCjkOnlyText(t)) continue;
+            ++cjk;
+            if (LexiconDistance(t) <= 1) ++hit;
+        }
+        if (cjk > 0 && hit * 4 >= cjk) col_fin[static_cast<size_t>(c)] = true;
+    }
+    for (size_t r = 0; r < res->rows.size(); ++r)
+        for (size_t c = 0; c < res->rows[r].size(); ++c) {
+            std::string &cell = res->rows[r][c];
+            if (!cell.empty() && c < col_fin.size() && col_fin[c]) cell = CorrectLabelText(cell);
+        }
+    for (auto &c : res->cells) {
+        if (c.text.empty()) continue;
+        const bool en = c.col >= 0 && c.col < static_cast<int>(col_fin.size()) &&
+                        col_fin[static_cast<size_t>(c.col)];
+        if (en) c.text = CorrectLabelText(c.text);
+    }
+}
+
+// ---- 版式样式采样（P8）：网格线检测 + 单元格背景/字色/对齐/字号/加粗 ----
+struct GridGeom {
+    std::vector<float> xs, ys; // 列边界 / 行边界（像素）
+    int grid_r0 = 0;           // 第一条水平线对应的 rows 行号
+};
+
+bool DetectGrid(const Image &img, const PipelineResult &res, GridGeom *g) {
+    if (res.cells.empty() || res.rows.empty()) return false;
+    float tx0 = 1e9f, ty0 = 1e9f, tx1 = -1e9f, ty1 = -1e9f;
+    for (const auto &c : res.cells) {
+        if (c.bbox.size() < 8) continue;
+        tx0 = std::min(tx0, c.bbox[0]);
+        ty0 = std::min(ty0, c.bbox[1]);
+        tx1 = std::max(tx1, c.bbox[4]);
+        ty1 = std::max(ty1, c.bbox[5]);
+    }
+    if (tx1 <= tx0 || ty1 <= ty0) return false;
+    auto Lum = [&](int x, int y) {
+        const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+        return (p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8;
+    };
+    const int n_cols = res.cols;
+    const int n_rows = static_cast<int>(res.rows.size());
+    // 垂直网格线：在表格纵向范围内暗像素占比 ≥55%
+    const int vy0 = std::max(0, static_cast<int>(ty0) - 8);
+    const int vy1 = std::min(img.h - 1, static_cast<int>(ty1) + 8);
+    const int vx0 = std::max(0, static_cast<int>(tx0) - 12);
+    const int vx1 = std::min(img.w - 1, static_cast<int>(tx1) + 12);
+    std::vector<int> vcols;
+    for (int x = vx0; x <= vx1; ++x) {
+        int dark = 0;
+        for (int y = vy0; y <= vy1; ++y)
+            if (Lum(x, y) < 115) ++dark;
+        if (dark * 100 >= (vy1 - vy0 + 1) * 55) vcols.push_back(x);
+    }
+    std::vector<float> xs;
+    for (size_t i = 0; i < vcols.size();) {
+        size_t j = i;
+        int sum = 0;
+        while (j < vcols.size() && vcols[j] - vcols[i] <= 2) {
+            sum += vcols[j];
+            ++j;
+        }
+        xs.push_back(static_cast<float>(sum) / static_cast<float>(j - i));
+        i = j;
+    }
+    // 水平网格线
+    const int hx0 = std::max(0, static_cast<int>(tx0) + 2);
+    const int hx1 = std::min(img.w - 1, static_cast<int>(tx1) - 2);
+    const int hy0 = std::max(0, static_cast<int>(ty0) - 10);
+    const int hy1 = std::min(img.h - 1, static_cast<int>(ty1) + 10);
+    std::vector<int> hrows;
+    for (int y = hy0; y <= hy1; ++y) {
+        int dark = 0;
+        for (int x = hx0; x <= hx1; ++x)
+            if (Lum(x, y) < 115) ++dark;
+        if (dark * 100 >= (hx1 - hx0 + 1) * 55) hrows.push_back(y);
+    }
+    std::vector<float> ys;
+    for (size_t i = 0; i < hrows.size();) {
+        size_t j = i;
+        int sum = 0;
+        while (j < hrows.size() && hrows[j] - hrows[i] <= 2) {
+            sum += hrows[j];
+            ++j;
+        }
+        ys.push_back(static_cast<float>(sum) / static_cast<float>(j - i));
+        i = j;
+    }
+    // 校验：列边界缺外框时用文字外缘补齐
+    if (static_cast<int>(xs.size()) == n_cols) {
+        // 缺左侧外框（文字 x0 在第一条线左侧）
+        float minx = 1e9f;
+        for (const auto &c : res.cells)
+            if (c.bbox.size() >= 8) minx = std::min(minx, c.bbox[0]);
+        xs.insert(xs.begin(), std::max(0.0f, minx - 1.0f));
+    } else if (static_cast<int>(xs.size()) == n_cols - 1) {
+        float maxx = 0;
+        for (const auto &c : res.cells)
+            if (c.bbox.size() >= 8) maxx = std::max(maxx, c.bbox[4]);
+        xs.push_back(std::min(static_cast<float>(img.w), maxx + 1.0f));
+    }
+    if (static_cast<int>(xs.size()) != n_cols + 1) return false;
+    // 水平线应覆盖 header..最后一行：行数 = ys.size()-1；多余的首行（标题/表头信息）无网格
+    if (static_cast<int>(ys.size()) < 2 || static_cast<int>(ys.size()) - 1 > n_rows) return false;
+    g->xs = xs;
+    g->ys = ys;
+    g->grid_r0 = n_rows - (static_cast<int>(ys.size()) - 1);
+    return g->grid_r0 >= 0;
+}
+
+void CaptureTableVisual(const Image &img, PipelineResult *res) {
+    GridGeom g;
+    if (!DetectGrid(img, *res, &g)) return;
+    const int n_cols = res->cols;
+    const int n_rows = static_cast<int>(res->rows.size());
+    SheetVisual v;
+    v.valid = true;
+    v.n_cols = n_cols;
+    v.n_rows = n_rows;
+    v.col_w.resize(static_cast<size_t>(n_cols));
+    for (int c = 0; c < n_cols; ++c) v.col_w[static_cast<size_t>(c)] = g.xs[c + 1] - g.xs[c];
+    v.row_h.resize(static_cast<size_t>(n_rows));
+    // 行高：网格行取线距；非网格行（标题/表头信息）按文字 bbox 高度估算
+    std::vector<float> text_h(static_cast<size_t>(n_rows), 0.0f);
+    std::map<std::pair<int, int>, const CellInfo *> anchor;
+    for (const auto &c : res->cells) {
+        anchor[{c.row, c.col}] = &c;
+        if (c.bbox.size() >= 8 && c.row >= 0 && c.row < n_rows)
+            text_h[static_cast<size_t>(c.row)] =
+                std::max(text_h[static_cast<size_t>(c.row)], c.bbox[5] - c.bbox[1]);
+    }
+    for (int r = 0; r < n_rows; ++r) {
+        if (r >= g.grid_r0) {
+            v.row_h[static_cast<size_t>(r)] =
+                g.ys[static_cast<size_t>(r - g.grid_r0) + 1] - g.ys[static_cast<size_t>(r - g.grid_r0)];
+        } else {
+            v.row_h[static_cast<size_t>(r)] = std::max(12.0f, text_h[static_cast<size_t>(r)] + 4.0f);
+        }
+    }
+    auto Lum = [&](int x, int y) {
+        const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+        return (p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8;
+    };
+    auto Hex = [](int r, int gg, int b) {
+        static const char *kHex = "0123456789ABCDEF";
+        char buf[8];
+        buf[0] = kHex[(r >> 4) & 15]; buf[1] = kHex[r & 15];
+        buf[2] = kHex[(gg >> 4) & 15]; buf[3] = kHex[gg & 15];
+        buf[4] = kHex[(b >> 4) & 15]; buf[5] = kHex[b & 15];
+        buf[6] = 0;
+        return std::string(buf);
+    };
+    // 数据行字高中位数（字号映射基准）
+    std::vector<float> row_ink_h;
+    v.cells.resize(static_cast<size_t>(n_rows) * static_cast<size_t>(n_cols));
+    for (int r = 0; r < n_rows; ++r) {
+        float y0 = r >= g.grid_r0 ? g.ys[static_cast<size_t>(r - g.grid_r0)]
+                                  : (g.ys.front() - 2.0f * v.row_h[static_cast<size_t>(r)]);
+        float y1 = r >= g.grid_r0 ? g.ys[static_cast<size_t>(r - g.grid_r0) + 1] : y0 + v.row_h[static_cast<size_t>(r)];
+        if (r < g.grid_r0) {
+            // 无网格行：用该行文字 bbox 的 y 范围
+            float by0 = 1e9f, by1 = -1e9f;
+            for (const auto &c : res->cells)
+                if (c.row == r && c.bbox.size() >= 8) {
+                    by0 = std::min(by0, c.bbox[1]);
+                    by1 = std::max(by1, c.bbox[5]);
+                }
+            if (by1 > by0) {
+                y0 = std::max(0.0f, by0 - 2.0f);
+                y1 = std::min(static_cast<float>(img.h), by1 + 2.0f);
+                v.row_h[static_cast<size_t>(r)] = y1 - y0;
+            }
+        }
+        for (int c = 0; c < n_cols; ++c) {
+            CellVisual &cv = v.cells[static_cast<size_t>(r) * n_cols + static_cast<size_t>(c)];
+            const int x0 = static_cast<int>(g.xs[static_cast<size_t>(c)]);
+            const int x1 = static_cast<int>(g.xs[static_cast<size_t>(c) + 1]);
+            const int iy0 = std::max(0, static_cast<int>(y0));
+            const int iy1 = std::min(img.h, static_cast<int>(y1));
+            // 背景色：单元格内（避开 2px 边框）众数颜色（量化 5bit）
+            if (x1 - x0 > 6 && iy1 - iy0 > 6) {
+                std::map<int, int> hist;
+                for (int y = iy0 + 2; y < iy1 - 2; ++y)
+                    for (int x = x0 + 2; x < x1 - 2; ++x) {
+                        const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                        const int key = ((p[2] >> 3) << 10) | ((p[1] >> 3) << 5) | (p[0] >> 3);
+                        ++hist[key];
+                    }
+                int bestk = 0, bestn = -1;
+                for (const auto &kv : hist)
+                    if (kv.second > bestn) {
+                        bestn = kv.second;
+                        bestk = kv.first;
+                    }
+                // 取众数附近像素平均，还原精确色
+                long sr = 0, sg = 0, sb = 0;
+                int cnt = 0;
+                for (int y = iy0 + 2; y < iy1 - 2; ++y)
+                    for (int x = x0 + 2; x < x1 - 2; ++x) {
+                        const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                        const int key = ((p[2] >> 3) << 10) | ((p[1] >> 3) << 5) | (p[0] >> 3);
+                        if (key == bestk) {
+                            sr += p[2]; sg += p[1]; sb += p[0];
+                            ++cnt;
+                        }
+                    }
+                if (cnt > 0) cv.bg = Hex(static_cast<int>(sr / cnt), static_cast<int>(sg / cnt), static_cast<int>(sb / cnt));
+            }
+            const CellInfo *ci = nullptr;
+            auto it = anchor.find({r, c});
+            if (it != anchor.end()) ci = it->second;
+            // 跨列合并（标题）：取整行背景 + 居中加粗
+            if (ci && ci->colspan > 1) {
+                cv.align = 1;
+                cv.bold = true;
+                if (r == 0) v.header_row = -1;
+            }
+            if (ci && ci->bbox.size() >= 8) {
+                const float bx0 = ci->bbox[0], by0 = ci->bbox[1], bx1 = ci->bbox[4], by1 = ci->bbox[5];
+                // 文字颜色：与背景对比最强的像素色
+                int bg_lum = 255;
+                if (!cv.bg.empty()) {
+                    const int rv = std::stoi(cv.bg.substr(0, 2), nullptr, 16);
+                    const int gv = std::stoi(cv.bg.substr(2, 2), nullptr, 16);
+                    const int bv = std::stoi(cv.bg.substr(4, 2), nullptr, 16);
+                    bg_lum = (rv * 29 + gv * 150 + bv * 77) >> 8;
+                }
+                int bestc = -1, bestdiff = -1;
+                int rr = 0, gg = 0, bb = 0;
+                const int sx0 = std::max(0, static_cast<int>(bx0)), sx1 = std::min(img.w - 1, static_cast<int>(bx1));
+                const int sy0 = std::max(0, static_cast<int>(by0)), sy1 = std::min(img.h - 1, static_cast<int>(by1));
+                for (int y = sy0; y <= sy1; ++y)
+                    for (int x = sx0; x <= sx1; ++x) {
+                        const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                        const int lum = Lum(x, y);
+                        const int diff = std::abs(lum - bg_lum);
+                        if (diff > bestdiff) {
+                            bestdiff = diff;
+                            bestc = lum;
+                            rr = p[2]; gg = p[1]; bb = p[0];
+                        }
+                    }
+                if (bestdiff > 60) {
+                    cv.fg = Hex(rr, gg, bb);
+                    // 饱和处理：深色→000000，浅色→FFFFFF
+                    if (bg_lum >= 185) cv.fg = "000000";
+                    else cv.fg = "FFFFFF";
+                }
+                // 文字墨迹行高（用于字号/缩进单位）
+                int ink_top = -1, ink_bot = -1;
+                for (int y = sy0; y <= sy1; ++y) {
+                    bool has = false;
+                    for (int x = sx0; x <= sx1 && !has; ++x) {
+                        const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                        const int lum = (p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8;
+                        if (std::abs(lum - bg_lum) > 60) has = true;
+                    }
+                    if (has) {
+                        if (ink_top < 0) ink_top = y;
+                        ink_bot = y;
+                    }
+                }
+                const float ink_h = ink_top >= 0 ? static_cast<float>(ink_bot - ink_top + 1) : 8.0f;
+                row_ink_h.push_back(ink_h);
+                // 对齐/缩进：文字 bbox 相对单元格矩形
+                const float cw = static_cast<float>(x1 - x0);
+                const float left_m = bx0 - static_cast<float>(x0);
+                const float right_m = static_cast<float>(x1) - bx1;
+                const float tw = bx1 - bx0;
+                if (std::fabs(left_m - right_m) < 0.14f * cw && left_m > 0.12f * cw && tw < 0.75f * cw) {
+                    cv.align = 1;
+                } else if (right_m < left_m && right_m < 0.18f * cw && tw < 0.75f * cw) {
+                    cv.align = 2;
+                } else {
+                    cv.align = 0;
+                    cv.indent = std::max(0, std::min(6, static_cast<int>(std::lround(left_m / 16.0f))));
+                }
+                cv.font_pt = 0; // 稍后统一映射
+                // 数值单元格默认右对齐（财务表数字右对齐，避免 bbox 居中误判）
+                {
+                    std::string can, pl;
+                    if (ParseNumericText(res->rows[static_cast<size_t>(r)][static_cast<size_t>(c)],
+                                         &can, &pl)) {
+                        cv.align = 2;
+                        cv.indent = 0;
+                    }
+                }
+                // 加粗规则：冒号结尾（分类标题）/合计·总计·小计
+                const std::string &txt = res->rows[static_cast<size_t>(r)][static_cast<size_t>(c)];
+                const bool ends_colon =
+                    txt.size() >= 3 && txt.compare(txt.size() - 3, 3, "：") == 0;
+                const bool sum_word = txt.find("合计") != std::string::npos ||
+                                      txt.find("总计") != std::string::npos ||
+                                      txt.find("小计") != std::string::npos;
+                if (ends_colon || sum_word) cv.bold = true;
+            }
+        }
+    }
+    // 表头行：检测深色背景行（≥60% 单元格背景亮度 < 128）
+    for (int r = 0; r < n_rows; ++r) {
+        int dark = 0, tot = 0;
+        for (int c = 0; c < n_cols; ++c) {
+            const CellVisual &cv = v.cells[static_cast<size_t>(r) * n_cols + static_cast<size_t>(c)];
+            if (cv.bg.empty()) continue;
+            ++tot;
+            const int rv = std::stoi(cv.bg.substr(0, 2), nullptr, 16);
+            const int gv = std::stoi(cv.bg.substr(2, 2), nullptr, 16);
+            const int bv = std::stoi(cv.bg.substr(4, 2), nullptr, 16);
+            if (((rv * 29 + gv * 150 + bv * 77) >> 8) < 180) ++dark;
+        }
+        if (tot >= std::max(2, n_cols / 2) && dark * 10 >= tot * 6) {
+            v.header_row = r;
+            break;
+        }
+    }
+    // 字号映射：数据墨迹高中位数 → 10pt；标题（最高行）→ 16pt；表头 11pt；其余按比例
+    float med_ink = 8.0f;
+    if (!row_ink_h.empty()) {
+        std::sort(row_ink_h.begin(), row_ink_h.end());
+        med_ink = std::max(1.0f, row_ink_h[row_ink_h.size() / 2]);
+    }
+    for (int r = 0; r < n_rows; ++r) {
+        for (int c = 0; c < n_cols; ++c) {
+            CellVisual &cv = v.cells[static_cast<size_t>(r) * n_cols + static_cast<size_t>(c)];
+            const bool merged_row = (r == 0);
+            if (r == 0) {
+                cv.bold = true;
+                cv.align = 1;
+                cv.font_pt = 16;
+            } else if (r == v.header_row) {
+                cv.bold = true;
+                cv.align = 1;
+                cv.font_pt = 11;
+            } else if (r < g.grid_r0) {
+                cv.font_pt = 9;
+            } else {
+                cv.font_pt = 10;
+            }
+            (void)merged_row;
+        }
+    }
+    res->visual = std::move(v);
+}
+
+void PostProcessTable(PipelineResult *res, const Image &img) {
+    NormalizeNumericCells(res);
+    CorrectTableLabels(res);
+    if (!res->is_doc) CaptureTableVisual(img, res);
 }
 
 } // namespace
@@ -682,6 +1546,7 @@ PipelineResult TablePipeline::Recognize(const std::string &image_path) {
         res.cells = std::move(geo_cells);
         res.cols = geo_cols;
         res.is_doc = false;
+        PostProcessTable(&res, img);
         res.tableMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_tab).count();
         res.costMs =
@@ -737,6 +1602,7 @@ PipelineResult TablePipeline::Recognize(const std::string &image_path) {
         ci.bbox = c.bbox;
         res.cells.push_back(std::move(ci));
     }
+    PostProcessTable(&res, img);
     res.costMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_all).count();
     return res;
 }
