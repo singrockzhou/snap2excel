@@ -4,6 +4,14 @@ import { TableResult } from '../viewmodel/TableResult';
 import { ocrNative } from 'libentry.so';
 import { ModelManager } from './ModelManager';
 
+/** 拍照增强结果（native enhancePhoto 返回的 JSON 子集） */
+export interface EnhanceInfo {
+  ok: boolean;
+  path: string;
+  rectified: boolean;
+  shadowRemoved: boolean;
+}
+
 /**
  * OCR 服务：ArkTS 与 native 识别流水线之间的桥（P4：MindSpore Lite 真实流水线）。
  */
@@ -25,6 +33,29 @@ export class OcrService {
       localPath = imageUri.substring('file://'.length);
     }
     return ocrNative.recognizeTable(localPath, modelDir);
+  }
+
+  /**
+   * 拍照增强（P11）：自动文档检测 + 透视矫正 + 去阴影。
+   * 相机 URI（file://media/...）先拷贝到沙箱 cacheDir/camera_raw.img，
+   * native 输出 camera_enhanced.jpg，返回 file:// URI 供预览/识别/导出复用。
+   * 检测不可信时 native 自动降级（仅去阴影，不矫正），此处不区分、统一返回增强图。
+   */
+  static async enhancePhoto(imageUri: string, context: common.UIAbilityContext): Promise<EnhanceInfo> {
+    let localPath: string = imageUri;
+    if (imageUri.startsWith('file://media/') || imageUri.startsWith('photo://')) {
+      const src = fileIo.openSync(imageUri, fileIo.OpenMode.READ_ONLY);
+      const dst = `${context.cacheDir}/camera_raw.img`;
+      fileIo.copyFileSync(src.fd, dst);
+      fileIo.closeSync(src.fd);
+      localPath = dst;
+    } else if (imageUri.startsWith('file://')) {
+      localPath = imageUri.substring('file://'.length);
+    }
+    const json: string = await ocrNative.enhancePhoto(localPath, context.cacheDir);
+    const info: EnhanceInfo = JSON.parse(json) as EnhanceInfo;
+    info.path = `file://${info.path}`;
+    return info;
   }
 
   /**

@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 #include "pipeline/pipeline.h"
+#include "pipeline/doc_enhance.h"
 
 // hilog/log.h 已把 LOG_DOMAIN/LOG_TAG 定义为宏，先取消再自定义
 #undef LOG_DOMAIN
@@ -383,6 +384,65 @@ static napi_value ExportMultiPdfNapi(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+// ---- 拍照增强（P11）：enhancePhoto(imagePath, outDir) → Promise<string> ----
+// 自动文档检测 + 透视矫正 + 去阴影，resolve 返回 JSON 字符串：
+// {"ok":true,"path":"<输出JPEG路径>","rectified":bool,"shadowRemoved":bool}
+struct EnhanceContext {
+    napi_deferred deferred;
+    napi_async_work work = nullptr;
+    std::string image_path;
+    std::string out_dir;
+    docenhance::EnhanceResult result;
+};
+
+static void ExecuteEnhance(napi_env env, void *data) {
+    auto *ctx = static_cast<EnhanceContext *>(data);
+    StripFileScheme(&ctx->image_path);
+    ctx->result = docenhance::EnhancePhoto(ctx->image_path, ctx->out_dir);
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "enhance photo: ok=%d rectified=%d out=%{public}s",
+                 ctx->result.ok ? 1 : 0, ctx->result.rectified ? 1 : 0,
+                 ctx->result.out_path.c_str());
+}
+
+static void CompleteEnhance(napi_env env, napi_status status, void *data) {
+    auto *ctx = static_cast<EnhanceContext *>(data);
+    if (!ctx->result.ok || ctx->result.out_path.empty()) {
+        napi_value msg;
+        napi_create_string_utf8(env, ctx->result.error.c_str(), NAPI_AUTO_LENGTH, &msg);
+        napi_reject_deferred(env, ctx->deferred, msg);
+    } else {
+        const std::string json = std::string("{\"ok\":true,\"path\":\"") + ctx->result.out_path +
+                                 "\",\"rectified\":" + (ctx->result.rectified ? "true" : "false") +
+                                 ",\"shadowRemoved\":" + (ctx->result.shadow_removed ? "true" : "false") + "}";
+        napi_value v;
+        napi_create_string_utf8(env, json.c_str(), NAPI_AUTO_LENGTH, &v);
+        napi_resolve_deferred(env, ctx->deferred, v);
+    }
+    napi_delete_async_work(env, ctx->work);
+    delete ctx;
+}
+
+static napi_value EnhancePhotoNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc < 2) {
+        napi_throw_error(env, nullptr, "enhancePhoto(imagePath, outDir) 需要两个参数");
+        return nullptr;
+    }
+    auto *ctx = new EnhanceContext();
+    ctx->image_path = GetStr(env, args[0]);
+    ctx->out_dir = GetStr(env, args[1]);
+    napi_value promise;
+    napi_create_promise(env, &ctx->deferred, &promise);
+    napi_value resource;
+    napi_create_string_utf8(env, "enhancePhoto", NAPI_AUTO_LENGTH, &resource);
+    napi_create_async_work(env, nullptr, resource, ExecuteEnhance, CompleteEnhance, ctx, &ctx->work);
+    napi_queue_async_work(env, ctx->work);
+    return promise;
+}
+
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
     // 与 Index.d.ts 对齐：导出名为 ocrNative 的对象，方法挂在其上
@@ -392,6 +452,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"recognizeTable", nullptr, RecognizeTable, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"exportTable", nullptr, ExportTable, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"exportMultiPdf", nullptr, ExportMultiPdfNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"enhancePhoto", nullptr, EnhancePhotoNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"engineVersion", nullptr, EngineVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, ocr, sizeof(desc) / sizeof(desc[0]), desc);

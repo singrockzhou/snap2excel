@@ -2,7 +2,8 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { OcrService } from '../services/OcrService';
+import { camera, cameraPicker } from '@kit.CameraKit';
+import { OcrService, EnhanceInfo } from '../services/OcrService';
 import { TableResult } from '../viewmodel/TableResult';
 import { MembershipService, MemberState, PurchaseOutcome, PRICE_EARLY, PRICE_STD, EARLY_BIRD_END_TEXT } from '../services/MembershipService';
 
@@ -63,7 +64,8 @@ struct Index {
   private cleanExportTmp(name?: string): void {
     const ctx = getContext(this) as common.UIAbilityContext;
     const names: string[] = name !== undefined ? [name]
-      : ['table_export.xlsx', 'table_export.docx', 'table_export.pdf', 'table_export_multi.pdf'];
+      : ['table_export.xlsx', 'table_export.docx', 'table_export.pdf', 'table_export_multi.pdf',
+        'camera_raw.img', 'camera_enhanced.jpg'];
     for (const n of names) {
       try {
         fileIo.unlinkSync(`${ctx.cacheDir}/${n}`);
@@ -119,7 +121,7 @@ struct Index {
           .layoutWeight(1)
           .width('100%')
         }
-        Text('v0.7.2 · 截图识表 · 免费识别 + 会员买断导出 Excel')
+        Text('v1.7.2 · 截图识表 · 免费识别 + 会员买断导出 Excel')
           .fontSize(11)
           .fontColor('#A9AFB8')
           .textAlign(TextAlign.Center)
@@ -215,7 +217,10 @@ struct Index {
             .fontSize(17)
             .fontWeight(FontWeight.Medium)
             .fontColor(COLOR_TEXT)
-          Text('支持多选（最多 9 张），多图可导出合并 PDF')
+          Text('支持拍照 / 截图 / 多选（最多 9 张）')
+            .fontSize(12)
+            .fontColor(COLOR_SUB)
+          Text('拍照自动矫正去阴影 · 多图可导出合并 PDF')
             .fontSize(12)
             .fontColor(COLOR_SUB)
         }
@@ -284,8 +289,16 @@ struct Index {
       }
       .width('100%')
 
-      Row({ space: 12 }) {
-        Button('选择图片')
+      Row({ space: 8 }) {
+        Button('拍照')
+          .layoutWeight(1)
+          .height(44)
+          .fontSize(15)
+          .fontColor(COLOR_TEXT)
+          .backgroundColor(Color.White)
+          .border({ width: 1, color: '#D5D9E0' })
+          .onClick(() => this.pickCamera())
+        Button('选图')
           .layoutWeight(1)
           .height(44)
           .fontSize(15)
@@ -570,7 +583,9 @@ struct Index {
         // 权益说明
         Column({ space: 9 }) {
           this.Benefit('解锁 Excel（.xlsx）导出，保留合并单元格与样式')
+          this.Benefit('拍照输入自动矫正与去阴影，识别免费')
           this.Benefit('图片 / 截图识别、Word 与 PDF（含合并 PDF）导出继续免费')
+          this.Benefit('后续新增的功能，会员一律免费使用')
           this.Benefit('一次付费永久有效，无需续费，不存在自动扣费')
         }
         .width('100%')
@@ -751,6 +766,42 @@ struct Index {
     if (continueXlsx && this.imagePath !== '') {
       this.exportAs('xlsx', 'Excel 表格');
     }
+  }
+
+  /** 拍照输入（P11）：系统相机拍照 → 自动文档检测 + 透视矫正 + 去阴影 → 进入识别流程。 */
+  private pickCamera(): void {
+    if (this.running) return;
+    const ctx = getContext(this) as common.UIAbilityContext;
+    cameraPicker.pick(ctx, [cameraPicker.PickerMediaType.PHOTO], {
+      cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK
+    }).then((res: cameraPicker.PickerResult) => {
+      if (res.resultCode === 0 && res.resultUri !== '') {
+        this.handleCameraShot(res.resultUri);
+      }
+    }).catch((err: Error) => {
+      this.message = `拍照取消：${err.message}`;
+    });
+  }
+
+  /** 拍照结果增强：native 检测矫正去阴影后按普通图片进入预览/识别/导出流程。 */
+  private handleCameraShot(uri: string): void {
+    this.running = true;
+    this.result = null;
+    this.message = '正在增强照片（文档检测 + 透视矫正 + 去阴影）…';
+    const ctx = getContext(this) as common.UIAbilityContext;
+    OcrService.enhancePhoto(uri, ctx)
+      .then((info: EnhanceInfo) => {
+        this.running = false;
+        this.imageUris = [info.path];
+        this.imagePath = info.path;
+        this.message = info.rectified
+          ? '拍照完成：已自动矫正并去阴影，点击"开始识别"'
+          : '拍照完成：已去阴影（未检测到文档边界，按原图处理），点击"开始识别"';
+      })
+      .catch((err: Error) => {
+        this.running = false;
+        this.message = `照片增强失败：${err.message}`;
+      });
   }
 
   /** 多选图片：maxSelectNumber=9；>1 张时可逐张识别并导出合并 PDF。 */

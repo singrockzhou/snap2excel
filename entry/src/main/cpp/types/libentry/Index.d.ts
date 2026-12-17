@@ -26,6 +26,13 @@ export interface OcrNative {
    * @returns resolve 完整输出文件路径（outDir/table_export_multi.pdf）
    */
   exportMultiPdf(imagePaths: Array<string>, modelDir: string, outDir: string): Promise<string>;
+  /**
+   * 拍照增强（P11）：自动文档检测 + 透视矫正 + 去阴影。
+   * @param imagePath 本地照片路径（相机拍摄结果需先拷贝到沙箱，见 OcrService）
+   * @param outDir 输出目录（建议 context.cacheDir，输出 camera_enhanced.jpg）
+   * @returns resolve JSON 字符串：{"ok":true,"path":"...","rectified":bool,"shadowRemoved":bool}
+   */
+  enhancePhoto(imagePath: string, outDir: string): Promise<string>;
   /** 获取当前推理引擎版本信息（用于“关于”页） */
   engineVersion(): string;
 }
