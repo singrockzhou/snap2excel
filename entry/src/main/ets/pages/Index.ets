@@ -141,29 +141,53 @@ struct Index {
   @Builder
   RightPanel() {
     if (this.result !== null) {
-      // 结果表格预览 + 导出
-      Scroll() {
-        Column({ space: 4 }) {
-          ForEach(this.result.rows, (row: string[], rowIndex: number) => {
-            Row() {
-              ForEach(row, (cell: string, colIndex: number) => {
-                Text(cell === '' ? ' ' : cell)
-                  .fontSize(12)
-                  .padding(6)
-                  .border({ width: 0.5, color: '#DDDDDD' })
-                  .constraintSize({ maxWidth: 120 })
-                  .backgroundColor(rowIndex === 0 ? '#EFF3FF' : Color.White)
-              }, (cell: string, cIdx: number) => `${rowIndex}-${cIdx}-${cell}`)
-            }
-            .alignItems(VerticalAlign.Center)
-          }, (row: string[], rIdx: number) => `row-${rIdx}`)
+      if (this.result.isDoc === true) {
+        // 文档模式（P6）：段落预览——标题居中加粗、节标题加粗、列表缩进、正文平铺
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(this.result.paragraphs ?? [], (para: string, idx: number) => {
+              Text(para)
+                .fontSize(this.docFontSize(idx))
+                .fontWeight(this.result?.paragraphTypes?.[idx] === 1 ||
+                  this.result?.paragraphTypes?.[idx] === 3 ? FontWeight.Bold : FontWeight.Normal)
+                .textAlign(this.docAlign(idx))
+                .width('100%')
+                .padding({ left: this.result?.paragraphTypes?.[idx] === 4 ? 16 : 8, right: 8 })
+            }, (para: string, idx: number) => `para-${idx}-${para}`)
+          }
+          .width('100%')
         }
+        .scrollable(ScrollDirection.Vertical)
+        .width('100%')
+        .layoutWeight(1)
+        .borderRadius(12)
+        .backgroundColor(Color.White)
+        .padding(8)
+      } else {
+        // 表格模式：网格预览
+        Scroll() {
+          Column({ space: 4 }) {
+            ForEach(this.result.rows, (row: string[], rowIndex: number) => {
+              Row() {
+                ForEach(row, (cell: string, colIndex: number) => {
+                  Text(cell === '' ? ' ' : cell)
+                    .fontSize(12)
+                    .padding(6)
+                    .border({ width: 0.5, color: '#DDDDDD' })
+                    .constraintSize({ maxWidth: 120 })
+                    .backgroundColor(rowIndex === 0 ? '#EFF3FF' : Color.White)
+                }, (cell: string, cIdx: number) => `${rowIndex}-${cIdx}-${cell}`)
+              }
+              .alignItems(VerticalAlign.Center)
+            }, (row: string[], rIdx: number) => `row-${rIdx}`)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .width('100%')
+        .layoutWeight(1)
+        .borderRadius(12)
+        .backgroundColor(Color.White)
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .width('100%')
-      .layoutWeight(1)
-      .borderRadius(12)
-      .backgroundColor(Color.White)
 
       Row({ space: 8 }) {
         Button('导出 XLSX')
@@ -191,6 +215,20 @@ struct Index {
     }
   }
 
+  /** 文档模式段落字号（与 DOC 类型映射：1标题 2副标题 3节标题 4列表 0正文）。 */
+  private docFontSize(idx: number): number {
+    const t: number = this.result?.paragraphTypes?.[idx] ?? 0;
+    if (t === 1) return 18;
+    if (t === 2) return 14;
+    if (t === 3) return 15;
+    return 13;
+  }
+
+  private docAlign(idx: number): TextAlign {
+    const t: number = this.result?.paragraphTypes?.[idx] ?? 0;
+    return t === 1 || t === 2 ? TextAlign.Center : TextAlign.Start;
+  }
+
   private async runBuiltinTest(): Promise<void> {
     this.running = true;
     this.message = '内置测试图识别中…（首次需复制模型+初始化，约几秒）';
@@ -200,7 +238,9 @@ struct Index {
       this.imagePath = `file://${path}`;
       const res: TableResult = await OcrService.recognize(path, ctx);
       this.result = res;
-      this.message = `完成：${res.rowCount} 行 × ${res.colCount} 列，耗时 ${res.costMs} ms（引擎：${res.engine}）`;
+      this.message = res.isDoc === true
+        ? `完成：文档模式 ${res.paragraphs?.length ?? 0} 段，耗时 ${res.costMs} ms（引擎：${res.engine}）`
+        : `完成：${res.rowCount} 行 × ${res.colCount} 列，耗时 ${res.costMs} ms（引擎：${res.engine}）`;
     } catch (err) {
       // native reject 的是字符串（非 Error 对象），统一转成可读文本
       const msg: string = typeof err === 'string' ? err
@@ -253,8 +293,12 @@ struct Index {
           } else {
             const first: TableResult = this.result as TableResult;
             this.message = uris.length > 1
-              ? `完成：已识别 ${uris.length} 张（预览为第 1 张：${first.rowCount} 行 × ${first.colCount} 列）`
-              : `完成：${first.rowCount} 行 × ${first.colCount} 列，耗时 ${first.costMs} ms（引擎：${first.engine}）`;
+              ? `完成：已识别 ${uris.length} 张（预览为第 1 张：${first.isDoc === true
+                ? `文档模式 ${first.paragraphs?.length ?? 0} 段`
+                : `${first.rowCount} 行 × ${first.colCount} 列`}）`
+              : first.isDoc === true
+                ? `完成：文档模式 ${first.paragraphs?.length ?? 0} 段，耗时 ${first.costMs} ms（引擎：${first.engine}）`
+                : `完成：${first.rowCount} 行 × ${first.colCount} 列，耗时 ${first.costMs} ms（引擎：${first.engine}）`;
             this.running = false;
           }
         })

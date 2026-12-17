@@ -26,6 +26,8 @@ constexpr int kBBox = 8;            // 每步 bbox 坐标数
 struct DetRecItem {
     float cx = 0, cy = 0; // 文本中心（原图坐标）
     std::string text;     // UTF-8
+    // 原图坐标外接框（P6 文档模式行聚类/段落版式用；表格路径不依赖）
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 };
 
 /** 锚点单元格（P5b：解析结构 token 中的 colspan/rowspan）。

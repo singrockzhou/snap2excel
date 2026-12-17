@@ -433,6 +433,73 @@ int StageMultiPdf(const std::string &dir) {
     return 0;
 }
 
+// P6：版式分流验证——三张真实测试图（1 表格 + 2 文档）跑全流水线：
+//   表格图保持表格路径；文档图进入文档模式（段落+层级）。
+//   三格式落盘（doc_<名>.xlsx/docx/pdf），结构校验在 check_exports.py --doc
+int StageDoc(const std::string &dir) {
+    pipeline::TablePipeline pipe;
+    if (!pipe.Init(dir)) {
+        std::fprintf(stderr, "[fatal] init: %s\n", pipe.initError().c_str());
+        return 2;
+    }
+    struct Case {
+        const char *image;   // E:/s2e_p4 下的测试图
+        const char *stem;    // 产物名前缀
+        bool expect_doc;     // 期望版式（true=文档模式）
+    };
+    const Case cases[] = {
+        {"test_balance.png", "balance", false},   // 合并单元格余额表 → 表格路径
+        {"test_sentences.png", "sentences", true}, // Unit 2 句子列表 → 文档模式
+        {"test_plan.png", "plan", true},           // 规划书 → 文档模式
+    };
+    const std::string outdir = JoinPath(dir, "export_test");
+#ifdef _WIN32
+    _mkdir(outdir.c_str());
+#else
+    mkdir(outdir.c_str(), 0755);
+#endif
+    int rc = 0;
+    for (const Case &c : cases) {
+        const std::string image = JoinPath(dir, c.image);
+        pipeline::PipelineResult res = pipe.Recognize(image);
+        if (!res.error.empty()) {
+            std::printf("[doc] %s FAIL: %s\n", c.stem, res.error.c_str());
+            rc = 1;
+            continue;
+        }
+        const bool doc_ok = res.is_doc == c.expect_doc;
+        std::printf("[doc] %s: %zu boxes, is_doc=%d（期望 %d）%s\n", c.stem,
+                    static_cast<size_t>(res.n_boxes), res.is_doc ? 1 : 0, c.expect_doc ? 1 : 0,
+                    doc_ok ? "OK" : "MISMATCH");
+        if (!doc_ok) rc = 1;
+        if (res.is_doc) {
+            const char *type_names[] = {"正文", "标题", "副标题", "节标题", "列表"};
+            for (size_t i = 0; i < res.paragraphs.size(); ++i) {
+                const pipeline::DocParagraph &p = res.paragraphs[i];
+                std::printf("  段%zu[%s] %s\n", i, type_names[p.type], p.text.c_str());
+            }
+        } else {
+            std::printf("  表格 %zu 行 × %d 列\n", res.rows.size(), res.cols);
+        }
+        // 三格式落盘
+        struct Fmt { const char *name, *ext; };
+        const Fmt fmts[] = {{"xlsx", "xlsx"}, {"docx", "docx"}, {"pdf", "pdf"}};
+        for (const Fmt &f : fmts) {
+            const std::string out = JoinPath(outdir, std::string("doc_") + c.stem + "." + f.ext);
+            std::string err;
+            const bool ok = (std::string(f.name) == "pdf")
+                ? pipeline::ExportResultToPdf(res, image, out, &err)
+                : pipeline::ExportResultToFile(res, f.name, out, &err);
+            std::printf("  [export] %s %s%s\n", f.ext, ok ? "PASS" : "FAIL",
+                        ok ? "" : (std::string("：") + err).c_str());
+            if (!ok) rc = 1;
+        }
+    }
+    std::printf("[doc] %s（结构校验: python tools/p5/check_exports.py --doc）\n",
+                rc == 0 ? "PASS" : "FAIL");
+    return rc;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -459,6 +526,7 @@ int main(int argc, char **argv) {
     if (s == "merge" || s == "all") rc |= StageMergeExport(dir);
     if (s == "numeric" || s == "p5c" || s == "all") rc |= StageNumericExport(dir);
     if (s == "multipdf" || s == "p5c") rc |= StageMultiPdf(dir);
+    if (s == "doc" || s == "p6" || s == "all") rc |= StageDoc(dir);
     std::printf("==== 总体: %s (rc=%d) ====\n", rc == 0 ? "PASS" : "FAIL", rc);
     return rc;
 }

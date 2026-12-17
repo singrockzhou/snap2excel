@@ -107,12 +107,89 @@ def check_pdf_multi(path):
     # 第 3 页为截图降级：允许 DCTDecode 存在
     return f'{n-1} 个对象, 3 页（矢量+截图降级）, xref 精确'
 
+# ---------------- P6：文档模式产物校验 ----------------
+
+DOC_KEYWORDS = {
+    'sentences': ['重点句子', '摇滚乐爱好者', '京剧'],
+    'plan': ['规划书', '项目定位', '业务定位', '核心原则'],
+}
+
+def check_docx_document(path, keywords):
+    """文档模式 DOCX：段落流（无 w:tbl），含层级样式（居中/加粗/缩进）"""
+    zf = check_zip(path)
+    xml = zf.read('word/document.xml').decode('utf-8')
+    assert '<w:tbl>' not in xml, '文档模式不应包含表格'
+    paras = re.findall(r'<w:p>.*?</w:p>', xml, re.S)
+    assert len(paras) >= len(keywords), f'段落数 {len(paras)} < 关键词数 {len(keywords)}'
+    texts = ''.join(re.findall(r'<w:t[^>]*>([^<]*)</w:t>', xml))
+    for kw in keywords:
+        assert kw in texts, f'缺关键词: {kw}'
+    assert '<w:jc w:val="center"/>' in xml, '缺居中段落（标题样式）'
+    assert '<w:b/>' in xml, '缺加粗（标题/节标题样式）'
+    return f'{len(paras)} 段落, 关键词 {len(keywords)}/{len(keywords)} 命中, 含居中+加粗样式'
+
+def check_docx_table(path):
+    """表格路径 DOCX：含 w:tbl（几何重建/结构网格）"""
+    zf = check_zip(path)
+    xml = zf.read('word/document.xml').decode('utf-8')
+    assert '<w:tbl>' in xml, '表格模式应含 w:tbl'
+    texts = re.findall(r'<w:t[^>]*>([^<]*)</w:t>', xml)
+    assert len(texts) > 0, '无文本'
+    return f'表格含 {len(texts)} 格'
+
+def check_xlsx_single_col(path):
+    """文档模式 XLSX：A 列逐段保序（或表格路径多列）"""
+    zf = check_zip(path)
+    xml = zf.read('xl/worksheets/sheet1.xml').decode('utf-8')
+    texts = re.findall(r'<t[^>]*>([^<]*)</t>', xml)
+    assert len(texts) > 0, '无文本'
+    return f'{len(texts)} 行文本'
+
+def check_pdf_doc(path, keywords):
+    """文档模式 PDF：矢量页（嵌入字体 + 文本操作符），pypdf 提取含关键词"""
+    info = check_pdf(path)  # 矢量判定（FontFile2/Identity-H/ToUnicode/BT/ET）
+    from pypdf import PdfReader
+    reader = PdfReader(path)
+    full = ''.join((pg.extract_text() or '') for pg in reader.pages)
+    full_c = full.replace(' ', '').replace('\n', '')
+    hits = sum(1 for kw in keywords if kw in full_c)
+    assert hits >= max(1, len(keywords) - 1), f'PDF 文本层关键词命中 {hits}/{len(keywords)}: {full_c[:80]}'
+    return f'{info}, 文本层关键词 {hits}/{len(keywords)}'
+
+def check_doc_exports(d):
+    """--doc：三张测试图 × 三格式（balance 表格路径 + sentences/plan 文档模式）"""
+    rc = 0
+    checks = [
+        ('doc_balance.xlsx', check_xlsx),
+        ('doc_balance.docx', check_docx_table),
+        ('doc_balance.pdf', check_pdf),
+        ('doc_sentences.xlsx', lambda p: check_xlsx_single_col(p)),
+        ('doc_sentences.docx', lambda p: check_docx_document(p, DOC_KEYWORDS['sentences'])),
+        ('doc_sentences.pdf', lambda p: check_pdf_doc(p, DOC_KEYWORDS['sentences'])),
+        ('doc_plan.xlsx', lambda p: check_xlsx_single_col(p)),
+        ('doc_plan.docx', lambda p: check_docx_document(p, DOC_KEYWORDS['plan'])),
+        ('doc_plan.pdf', lambda p: check_pdf_doc(p, DOC_KEYWORDS['plan'])),
+    ]
+    for name, fn in checks:
+        p = os.path.join(d, name)
+        try:
+            info = fn(p)
+            print(f'[OK]   {name}: {info}')
+        except Exception as e:
+            print(f'[FAIL] {name}: {e}')
+            rc = 1
+    print('==== 导出校验:', 'PASS' if rc == 0 else 'FAIL', '====')
+    return rc
+
 def main():
     argv = [a for a in sys.argv[1:] if not a.startswith('--')]
     mode_merge = '--merge' in sys.argv
     mode_numeric = '--numeric' in sys.argv
     mode_multi = '--multipdf' in sys.argv
+    mode_doc = '--doc' in sys.argv
     d = argv[0] if argv else 'E:/s2e_p4/export_test'
+    if mode_doc:
+        return check_doc_exports(d)
     if mode_numeric:
         checks = [('numeric_export.xlsx', check_xlsx_numeric)]
     elif mode_multi:

@@ -63,7 +63,8 @@ ArkTS (ArkUI) ──NAPI──> C++ 识别流水线 (NDK, arm64-v8a)
 | P5 ✅ | 导出三格式（自写 minimal OOXML/PDF writer，无三方库）：XLSX（数值/文本格，openpyxl 验证）/ Word（w:tbl）/ PDF（截图 JPEG 嵌 A4）；NAPI exportTable + DocumentViewPicker 另存；PC 适配 deviceTypes+=2in1 + 宽屏 760vp 居中（详见 tools/p5/README.md） |
 | P5b ✅ | 合并单元格（解析结构 token 中的 colspan/rowspan → 稠密网格 + 锚点 cells）：XLSX mergeCells / DOCX gridSpan+vMerge / PDF 按 bbox 重绘表格；PDF 升级 libharu 矢量还原——嵌入系统 TrueType 子集（设备 HarmonyOS Sans → 主机 simhei，逐候选独立 doc 探测）+ Identity-H/UTF-8 + ToUnicode，中文矢量文本可复制可检索，无字体/无 bbox 时降级截图 JPEG 嵌 A4；libharu 2.4.4 vendor 进 third_party 源码编译（零外部依赖，双平台同源）；主机验证：e2e 导出 PDF 文本 pypdf 提取与识别结果一致、合并区间 A1:B1+D2:D3 经 openpyxl 校验、真机导出 PDF 生成成功（详见 tools/p5/README.md P5b 节） |
 | P5c ✅ | P5 问题清单全项落地：① 识别结果缓存（进程级 map，键=imagePath+modelDir，容量 8）——导出命中缓存零重复识别；② XLSX 长数字串列语义判定（≥60% 非空值为 ≥8 位纯数字串 → 整列按文本，openpyxl 确认电话列 type=s 原样保留、金额列 type=n）；③ 多图合并 PDF（ExportMultiPdf 每图一页：矢量页优先、截图页逐页降级，pypdf 验证 3 页双矢量中文+1 截图页）；④ UI 图片多选（maxSelectNumber=9，>1 张出现"导出合并 PDF"）+ 多张逐张识别；⑤ cacheDir 临时文件全生命周期清理（取消/保存后均删除，真机验证取消后 table_export.pdf 已删）；⑥ PC 宽窗（>700vp）双栏布局。待实测：真机 WPS 打开 XLSX/DOCX 终验、PC 设备安装（签名绑定手机 UDID）、多图合并真机实测（路径已被主机 multipdf 阶段覆盖） |
-| P6 | 系统分享直达；ModelManager 按需下载落地；rec 多宽度分档、图像清理、跨页合并 |
+| P6 ✅ | 复杂版式分流修复（用户三张测试图驱动）：① **det 坐标回映射修复**——letterbox 等比缩放此前 x/y 分别除以不同比例，非方形图 x 坐标全部失真（test_table.png 接近方形，历史验证未暴露）；② **rec 超宽行分段识别**——文档长句等效宽 900+ 被压缩到 320 导致字形崩坏漏字，改为等效宽 300 分段+字符间隙切分（垂直投影谷底）+重叠去重拼接；③ **版式三路分流**——结构成功走表格路径（合并单元格）/ 结构失败但多列对齐走几何网格重建（行聚类+列位聚类，无合并信息）/ 文档版式走段落路径（行聚类→折行合并→层级分类：标题/副标题/节标题/列表/正文，保持原顺序与缩进）；④ 导出侧：DOCX 段落流（居中/加粗/缩进样式）、PDF 文档矢量页（标题居中、缩进保持、长段自动换行）、XLSX 单列保序；NAPI/ArkTS 传 isDoc+paragraphs+paragraphTypes，UI 文档模式段落预览。主机验证：余额表 18×6 网格重建、Unit2 句子 14 段、规划书 6 段层级正确，check_exports --doc 9/9（pypdf 文本层关键词命中、python-docx 样式断言）、e2e GT 20/20 无回归、p5c 回归 PASS（详见 tools/p5/README.md P6 节） |
+| P7 | 系统分享直达；ModelManager 按需下载落地；rec 多宽度分档、图像清理、跨页合并 |
 
 ## 协议与致谢
 

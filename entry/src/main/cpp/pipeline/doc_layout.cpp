@@ -1,0 +1,400 @@
+// doc_layout.cpp —— 文档模式版面分析实现（见 doc_layout.h）。
+#include "doc_layout.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <map>
+
+namespace pipeline {
+
+namespace {
+
+// ---------- 小工具 ----------
+
+bool IsAsciiAlnum(char c) {
+    return std::isdigit(static_cast<unsigned char>(c)) || std::isalpha(static_cast<unsigned char>(c));
+}
+
+/** 两段文本拼接（同一逻辑行/段落内）：两侧均为 ASCII 字母数字时插空格
+ *  （英文词界），中文直接连（det 块间隙不代表字符间隙）。 */
+std::string JoinRunText(const std::string &a, const std::string &b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    const bool need_space = IsAsciiAlnum(a.back()) && IsAsciiAlnum(b.front());
+    std::string out = a;
+    if (need_space) out += ' ';
+    out += b;
+    return out;
+}
+
+bool StartsWith(const std::string &s, const std::string &p) {
+    return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
+}
+
+// 中文序号开头（"一、""（一）"）——节标题特征（区别于数字列表项）
+bool IsChapterStart(const std::string &text) {
+    static const char *const kCn[] = {"一、", "二、", "三、", "四、", "五、", "六、",
+                                      "七、", "八、", "九、", "十、",
+                                      "（一）", "（二）", "（三）", "（四）", "（五）",
+                                      "（六）", "（七）", "（八）", "（九）", "（十）",
+                                      "(一)", "(二)", "(三)", "(四)", "(五)"};
+    for (const char *p : kCn)
+        if (StartsWith(text, p)) return true;
+    return false;
+}
+
+// 结构性开头（编号/项目符号）：命中则该行强制开启新段落
+bool IsStructuralStart(const std::string &text) {
+    if (text.size() < 2) return false;
+    // 项目符号
+    static const char *const kSym[] = {"•", "·", "●", "○", "▪", "◦", "- ", "– ", "* "};
+    for (const char *p : kSym)
+        if (StartsWith(text, p)) return true;
+    // 阿拉伯数字编号：1. / 1．/ 1、 / 12.（编号后须非字母数字，避免 "2026.08" 误判）
+    size_t i = 0;
+    while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
+    if (i >= 1 && i <= 3 && i < text.size()) {
+        // 分隔符：半角点 / 全角点（EF BC 8E）/ 顿号（E3 80 81）
+        const bool sep =
+            text[i] == '.' ||
+            (i + 3 <= text.size() && (text.compare(i, 3, "．") == 0 || text.compare(i, 3, "、") == 0));
+        const size_t after = text[i] == '.' ? i + 1 : i + 3;
+        if (sep && (after >= text.size() || !IsAsciiAlnum(text[after]))) return true;
+    }
+    // （1）/(1)
+    static const char *const kParenNum[] = {"（1）", "（2）", "（3）", "（4）", "（5）",
+                                            "(1)",  "(2)",  "(3)",  "(4)",  "(5)"};
+    for (const char *p : kParenNum)
+        if (StartsWith(text, p)) return true;
+    return IsChapterStart(text);
+}
+
+float Median(std::vector<float> v) {
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    const size_t n = v.size();
+    return n % 2 ? v[n / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
+}
+
+// 段尾终结标点（。？！；.!?;）——非终结说明句子被截断，折行需并入
+bool EndsWithTerminator(const std::string &t) {
+    if (t.empty()) return true;
+    static const char *const kEnd[] = {"。", "！", "？", "；", ".", "!", "?", ";"};
+    for (const char *p : kEnd) {
+        const size_t n = std::char_traits<char>::length(p);
+        if (t.size() >= n && t.compare(t.size() - n, n, p) == 0) return true;
+    }
+    return false;
+}
+
+// 逻辑行（同 y 文本块聚合）
+struct DocLine {
+    std::string text;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float h = 0; // 行高（组内最大）
+};
+
+/** 行聚类：同 cy 文本块归入同一逻辑行，组内按 x0 排序拼接（保序）。 */
+void ClusterLines(const std::vector<table::DetRecItem> &items, std::vector<DocLine> *out) {
+    out->clear();
+    std::vector<const table::DetRecItem *> valid;
+    for (const auto &it : items)
+        if (!it.text.empty() && it.x1 > it.x0 && it.y1 > it.y0) valid.push_back(&it);
+    if (valid.empty()) return;
+
+    std::sort(valid.begin(), valid.end(),
+              [](const table::DetRecItem *a, const table::DetRecItem *b) { return a->cy < b->cy; });
+    std::vector<const table::DetRecItem *> group;
+    auto FlushGroup = [&]() {
+        if (group.empty()) return;
+        std::sort(group.begin(), group.end(),
+                  [](const table::DetRecItem *a, const table::DetRecItem *b) {
+                      return a->x0 < b->x0;
+                  });
+        DocLine l;
+        bool first = true;
+        for (const auto *it : group) {
+            l.text = JoinRunText(l.text, it->text);
+            if (first) {
+                // 首块直接赋值（min/max 会与 0 初值比较）
+                l.x0 = it->x0;
+                l.y0 = it->y0;
+                l.x1 = it->x1;
+                l.y1 = it->y1;
+                l.h = it->y1 - it->y0;
+                first = false;
+            } else {
+                l.x0 = std::min(l.x0, it->x0);
+                l.y0 = std::min(l.y0, it->y0);
+                l.x1 = std::max(l.x1, it->x1);
+                l.y1 = std::max(l.y1, it->y1);
+                l.h = std::max(l.h, it->y1 - it->y0);
+            }
+        }
+        out->push_back(std::move(l));
+        group.clear();
+    };
+    for (const auto *it : valid) {
+        if (!group.empty()) {
+            float cy_sum = 0, h_max = 0;
+            for (const auto *g : group) {
+                cy_sum += g->cy;
+                h_max = std::max(h_max, g->y1 - g->y0);
+            }
+            const float gcy = cy_sum / static_cast<float>(group.size());
+            if (std::fabs(it->cy - gcy) < 0.6f * std::max(it->y1 - it->y0, h_max)) {
+                group.push_back(it);
+                continue;
+            }
+            FlushGroup();
+        }
+        group.push_back(it);
+    }
+    FlushGroup();
+
+    std::sort(out->begin(), out->end(),
+              [](const DocLine &a, const DocLine &b) { return a.y0 < b.y0; });
+}
+
+} // namespace
+
+// ---------- 判定 ----------
+
+bool IsDocLayout(const table::StructureResult &s, const std::vector<table::DetRecItem> &items,
+                 int img_w) {
+    if (s.n_cols <= 1) return true; // 单列"表格"必为文档
+    if (items.size() < 6 || img_w <= 0) return false;
+    // 左对齐聚焦度：x0 直方图（bin 宽 4% 图宽）最大 bin 占比；
+    // 文档的绝大多数文本块左对齐（正文+折行缩进集中在 1~2 个列位），
+    // 真表格各列 x0 分散在多个列位。
+    const float bin = std::max(8.0f, img_w * 0.04f);
+    std::map<int, int> hist;
+    for (const auto &it : items) ++hist[static_cast<int>(it.x0 / bin)];
+    int top = 0;
+    for (const auto &kv : hist) top = std::max(top, kv.second);
+    const double focus = static_cast<double>(top) / static_cast<double>(items.size());
+    return s.cells.size() < items.size() / 2 && focus >= 0.55;
+}
+
+// ---------- 行聚类 + 段落合并 + 分类 ----------
+
+void BuildParagraphs(const std::vector<table::DetRecItem> &items, int img_w,
+                     std::vector<DocParagraph> *out) {
+    out->clear();
+    if (items.empty()) return;
+
+    // ---- 1. 行聚类（同 y 聚合、组内按 x 排序拼接） ----
+    std::vector<DocLine> lines;
+    ClusterLines(items, &lines);
+    if (lines.empty()) return;
+
+    // ---- 2. 正文行高中位数（分类与合并阈值依据） ----
+    std::vector<float> hs;
+    hs.reserve(lines.size());
+    for (const DocLine &l : lines) hs.push_back(l.h);
+    const float body_h = std::max(Median(hs), 1.0f);
+
+    // ---- 3. 折行合并成段落 ----
+    //   合并条件：下一行不以编号/符号开头（结构性开头强制新段）
+    //             且行距不超 2.3 倍正文行高（句子列表行距大但有序号断段，
+    //             规划书 bullet 折行行距 ~2 倍行高，需合并）
+    //             且不向左回退（折行/悬挂缩进）。
+    std::vector<DocLine> paras;
+    DocLine cur = lines[0];
+    for (size_t i = 1; i < lines.size(); ++i) {
+        const DocLine &nx = lines[i];
+        const float gap = nx.y0 - cur.y0; // top-to-top 行距
+        // 前段尾是终结标点（。？！;）→ 只按行距收；非终结（折行被截）→ 放宽；
+        // 大标题行（TITLE 级字号）永不放宽（标题+副标题不吸并）
+        const bool cur_open = !EndsWithTerminator(cur.text) && cur.h < 1.3f * body_h;
+        // 字号相近才合并（标题与副标题层级不同不吸并）
+        const float hd = std::fabs(nx.h - cur.h);
+        const bool same_scale = hd <= 0.35f * std::max(nx.h, cur.h);
+        const bool merge = !IsStructuralStart(nx.text) && same_scale &&
+                           (gap < 2.3f * body_h || cur_open) &&
+                           nx.x0 >= cur.x0 - 0.3f * body_h;
+        if (merge) {
+            cur.text = JoinRunText(cur.text, nx.text);
+            cur.x1 = std::max(cur.x1, nx.x1);
+            cur.y1 = std::max(cur.y1, nx.y1);
+            cur.h = std::max(cur.h, nx.h);
+        } else {
+            paras.push_back(cur);
+            cur = nx;
+        }
+    }
+    paras.push_back(cur);
+
+    // ---- 4. 层级分类（字号/居中/编号特征） ----
+    int para_idx = 0;
+    for (const DocLine &p : paras) {
+        if (p.text.empty()) continue;
+        DocParagraph dp;
+        dp.text = p.text;
+        dp.x0 = p.x0;
+        dp.y0 = p.y0;
+        dp.x1 = p.x1;
+        dp.y1 = p.y1;
+        dp.height = p.h;
+        const float cx = (p.x0 + p.x1) / 2;
+        const bool centered = img_w > 0 && std::fabs(cx - img_w / 2.0f) < img_w * 0.12f;
+        // 短文本统计（字符数）
+        int n_chars = 0;
+        for (size_t b = 0; b < p.text.size();) {
+            const unsigned char c0 = static_cast<unsigned char>(p.text[b]);
+            b += c0 < 0x80 ? 1 : c0 >= 0xF0 ? 4 : c0 >= 0xE0 ? 3 : c0 >= 0xC0 ? 2 : 1;
+            ++n_chars;
+        }
+        if (p.h >= 1.3f * body_h) {
+            dp.type = DOC_TITLE; // 大标题（字号显著大于正文，通常居中）
+        } else if (para_idx == 0 && centered && n_chars <= 40 && !IsStructuralStart(p.text)) {
+            dp.type = DOC_TITLE; // 顶部首段居中短文本 = 标题（字号不显著时兜底）
+        } else if (p.h >= 1.08f * body_h && centered && !IsStructuralStart(p.text)) {
+            dp.type = DOC_SUBTITLE; // 次大字号且水平居中（编号/列表行不参与）
+        } else if (IsChapterStart(p.text)) {
+            dp.type = DOC_HEADING; // 节标题（"一、"）
+        } else if (IsStructuralStart(p.text)) {
+            dp.type = DOC_LIST; // 列表项（数字编号/项目符号）
+        } else {
+            dp.type = DOC_BODY;
+        }
+        out->push_back(std::move(dp));
+        ++para_idx;
+    }
+}
+
+// ---------- 几何网格重建兜底 ----------
+
+bool RebuildGridByGeometry(const std::vector<table::DetRecItem> &items, int img_w,
+                           std::vector<std::vector<std::string>> *rows,
+                           std::vector<CellInfo> *cells, int *n_cols) {
+    rows->clear();
+    cells->clear();
+    *n_cols = 0;
+    if (items.empty() || img_w <= 0) return false;
+
+    // ---- 行聚类 ----
+    std::vector<DocLine> lines;
+    ClusterLines(items, &lines);
+    if (lines.size() < 3) return false;
+
+    // ---- 行高中位数（列位聚类容差依据） ----
+    std::vector<float> hs;
+    for (const DocLine &l : lines) hs.push_back(l.h);
+    const float mh = std::max(Median(hs), 1.0f);
+
+    // ---- 列位聚类：所有块 x0 排序扫描，相邻差 < 0.8*mh 归同簇 ----
+    std::vector<float> xs;
+    for (const auto &it : items)
+        if (!it.text.empty() && it.x1 > it.x0) xs.push_back(it.x0);
+    std::sort(xs.begin(), xs.end());
+    std::vector<float> col_centers;
+    float acc = 0;
+    int cnt = 0;
+    float last = 0;
+    for (size_t i = 0; i < xs.size(); ++i) {
+        if (i > 0 && xs[i] - last > 0.8f * mh) {
+            col_centers.push_back(acc / cnt);
+            acc = 0;
+            cnt = 0;
+        }
+        acc += xs[i];
+        ++cnt;
+        last = xs[i];
+    }
+    if (cnt > 0) col_centers.push_back(acc / cnt);
+    if (col_centers.size() < 2 || col_centers.size() > 30) return false;
+
+    // ---- 每块归 (行,列)：行 = y 区间重叠最大者，列 = 最近列位中心 ----
+    // 先统计填充量与列频率，决定兜底是否成立
+    const float tol = 0.8f * mh;
+    std::vector<int> col_count(col_centers.size(), 0);
+    int placed = 0;
+    std::vector<const table::DetRecItem *> valid;
+    for (const auto &it : items)
+        if (!it.text.empty() && it.x1 > it.x0 && it.y1 > it.y0) valid.push_back(&it);
+    for (const auto *it : valid) {
+        // 行匹配：与行 y 区间重叠最大的行
+        int best_r = -1;
+        float best_ov = 0;
+        for (size_t ri = 0; ri < lines.size(); ++ri) {
+            const float ov = std::min(it->y1, lines[ri].y1) - std::max(it->y0, lines[ri].y0);
+            if (ov > best_ov) {
+                best_ov = ov;
+                best_r = static_cast<int>(ri);
+            }
+        }
+        if (best_r < 0 || best_ov <= 0) continue;
+        // 列匹配：最近列位中心
+        int best_c = -1;
+        float best_d = 1e30f;
+        for (size_t ci = 0; ci < col_centers.size(); ++ci) {
+            const float d = std::fabs(it->x0 - col_centers[ci]);
+            if (d < best_d) {
+                best_d = d;
+                best_c = static_cast<int>(ci);
+            }
+        }
+        if (best_c < 0 || best_d > tol) continue;
+        ++col_count[static_cast<size_t>(best_c)];
+        ++placed;
+    }
+    // 平均每行块数 ≥ 1.5（句子/段落列表每行 1 块，不触发本兜底）
+    if (placed * 2 < static_cast<int>(lines.size()) * 3) return false;
+    // 每列出现频率 ≥ 30%（过滤噪声列）
+    int n_active = 0;
+    std::vector<int> col_map(col_centers.size(), -1);
+    for (size_t ci = 0; ci < col_count.size(); ++ci) {
+        if (col_count[ci] * 10 >= static_cast<int>(lines.size()) * 3) col_map[ci] = n_active++;
+    }
+    if (n_active < 2) return false;
+
+    // ---- 填格（每格 ≤1 块：同格冲突取先到者，det 阅读序 = 先左后右）----
+    std::vector<std::vector<const table::DetRecItem *>> cell_of(
+        lines.size(), std::vector<const table::DetRecItem *>(n_active, nullptr));
+    for (const auto *it : valid) {
+        int best_r = -1;
+        float best_ov = 0;
+        for (size_t ri = 0; ri < lines.size(); ++ri) {
+            const float ov = std::min(it->y1, lines[ri].y1) - std::max(it->y0, lines[ri].y0);
+            if (ov > best_ov) {
+                best_ov = ov;
+                best_r = static_cast<int>(ri);
+            }
+        }
+        if (best_r < 0 || best_ov <= 0) continue;
+        int best_c = -1;
+        float best_d = 1e30f;
+        for (size_t ci = 0; ci < col_centers.size(); ++ci) {
+            const float d = std::fabs(it->x0 - col_centers[ci]);
+            if (d < best_d) {
+                best_d = d;
+                best_c = static_cast<int>(ci);
+            }
+        }
+        if (best_c < 0 || best_d > tol || col_map[static_cast<size_t>(best_c)] < 0) continue;
+        auto &slot = cell_of[static_cast<size_t>(best_r)]
+                            [static_cast<size_t>(col_map[static_cast<size_t>(best_c)])];
+        if (slot == nullptr) slot = it;
+    }
+
+    rows->assign(lines.size(), std::vector<std::string>(n_active));
+    for (size_t ri = 0; ri < lines.size(); ++ri) {
+        for (int ci = 0; ci < n_active; ++ci) {
+            const table::DetRecItem *it = cell_of[ri][static_cast<size_t>(ci)];
+            if (!it) continue;
+            (*rows)[ri][static_cast<size_t>(ci)] = it->text;
+            CellInfo c;
+            c.row = static_cast<int>(ri);
+            c.col = ci;
+            c.text = it->text;
+            c.bbox = {it->x0, it->y0, it->x1, it->y0, it->x1, it->y1, it->x0, it->y1};
+            cells->push_back(std::move(c));
+        }
+    }
+    *n_cols = n_active;
+    return true;
+}
+
+} // namespace pipeline

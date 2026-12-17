@@ -44,6 +44,7 @@ rm -f "$ARWORK/libhpdf.a"
   host_validate.cpp \
   "$SRC/pipeline/pipeline.cpp" \
   "$SRC/pipeline/table_structure.cpp" \
+  "$SRC/pipeline/doc_layout.cpp" \
   "$SRC/pipeline/table_export.cpp" \
   "$SRC/pipeline/ocr_det.cpp" \
   "$SRC/pipeline/ocr_rec.cpp" \

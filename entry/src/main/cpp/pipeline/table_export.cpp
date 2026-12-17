@@ -305,7 +305,74 @@ bool ExportXlsx(const PipelineResult &r, const std::string &path, std::string *e
 
 // ============================ DOCX ============================
 
+// 文档模式（P6）段落样式：字号半点（w:sz），标题居中、节标题加粗、列表缩进
+struct DocParaStyle {
+    bool bold = false;
+    bool center = false;
+    int sz = 24;       // 半点（24 = 12pt 正文）
+    int indent = 0;    // 左缩进 twips
+    int space_before = 0; // 段前距 twips
+};
+
+DocParaStyle DocStyleFor(int type) {
+    DocParaStyle s;
+    switch (type) {
+        case DOC_TITLE: s.bold = true; s.center = true; s.sz = 36; s.space_before = 120; break;
+        case DOC_SUBTITLE: s.center = true; s.sz = 28; s.space_before = 60; break;
+        case DOC_HEADING: s.bold = true; s.sz = 30; s.space_before = 160; break;
+        case DOC_LIST: s.indent = 420; break;
+        default: break;
+    }
+    return s;
+}
+
+/** 文档模式 DOCX：段落流输出（无表格边框），按类型还原层级样式。 */
+bool ExportDocxDocument(const PipelineResult &r, const std::string &path, std::string *err) {
+    ZipWriter zip(path);
+    const std::string ct =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>"
+        "</Types>";
+    const std::string rels =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>"
+        "</Relationships>";
+
+    std::string doc = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+                      "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+                      "<w:body>";
+    for (const DocParagraph &p : r.paragraphs) {
+        const DocParaStyle st = DocStyleFor(p.type);
+        std::string rpr;
+        if (st.bold) rpr += "<w:b/>";
+        rpr += "<w:sz w:val=\"" + std::to_string(st.sz) + "\"/>";
+        std::string ppr = "<w:pPr>";
+        if (st.center) ppr += "<w:jc w:val=\"center\"/>";
+        if (st.indent > 0) ppr += "<w:ind w:left=\"" + std::to_string(st.indent) + "\"/>";
+        if (st.space_before > 0)
+            ppr += "<w:spacing w:before=\"" + std::to_string(st.space_before) + "\"/>";
+        ppr += "<w:rPr>" + rpr + "</w:rPr></w:pPr>";
+        doc += "<w:p>" + ppr + "<w:r><w:rPr>" + rpr +
+               "</w:rPr><w:t xml:space=\"preserve\">" + XmlEscape(p.text) + "</w:t></w:r></w:p>";
+    }
+    doc += "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>"
+           "<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>"
+           "</w:body></w:document>";
+
+    zip.Add("[Content_Types].xml", ct);
+    zip.Add("_rels/.rels", rels);
+    zip.Add("word/document.xml", doc);
+    return zip.Finish(err);
+}
+
 bool ExportDocx(const PipelineResult &r, const std::string &path, std::string *err) {
+    // 文档模式（P6）：段落流，无表格边框，保持标题/列表层级样式
+    if (r.is_doc && !r.paragraphs.empty()) return ExportDocxDocument(r, path, err);
+
     ZipWriter zip(path);
     const std::string ct =
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
@@ -438,9 +505,73 @@ std::string TruncateUtf8(const std::string &s, size_t max_chars) {
     return out;
 }
 
+/** 文档模式矢量页（P6）：按段落 bbox 版式重绘（无表格边框）。
+ *  标题/副标题居中，节标题/列表/正文左对齐（缩进随识别 x0 保持），
+ *  字号按段落行高比例映射；长段自动换行（不截断）。 */
+HPDF_Page AddDocVectorPage(HPDF_Doc pdf, HPDF_Font font, const PipelineResult &r, std::string *err) {
+    if (r.paragraphs.empty() || !font) return nullptr;
+    float tx0 = 1e30f, ty0 = 1e30f, tx1 = -1e30f, ty1 = -1e30f;
+    for (const DocParagraph &p : r.paragraphs) {
+        tx0 = std::min(tx0, p.x0);
+        tx1 = std::max(tx1, p.x1);
+        ty0 = std::min(ty0, p.y0);
+        ty1 = std::max(ty1, p.y1);
+    }
+    if (tx1 - tx0 < 1 || ty1 - ty0 < 1) return nullptr;
+
+    HPDF_Page page = HPDF_AddPage(pdf);
+    HPDF_Page_SetSize(page, HPDF_PAGE_SIZE_A4, HPDF_PAGE_PORTRAIT);
+    const double pw = HPDF_Page_GetWidth(page), ph = HPDF_Page_GetHeight(page);
+    const double margin = 48;
+    const double avail_w = pw - 2 * margin, avail_h = ph - 2 * margin;
+    const double scale = std::min(avail_w / (tx1 - tx0), avail_h / (ty1 - ty0));
+    const double tw = (tx1 - tx0) * scale, thh = (ty1 - ty0) * scale;
+    const double ox = (pw - tw) / 2, oy = margin + (avail_h - thh) / 2;
+    auto PX = [&](double x) { return ox + (x - tx0) * scale; };
+    auto PY = [&](double y) { return oy + (ty1 - y) * scale; }; // 图像 y 向下 → PDF y 向上
+
+    for (const DocParagraph &p : r.paragraphs) {
+        // 字号 = 段行高映射（略缩，clamp 6~26pt）
+        double size = std::min(26.0, std::max(6.0, p.height * scale * 0.72));
+        HPDF_Page_SetFontAndSize(page, font, size);
+        const bool center = p.type == DOC_TITLE || p.type == DOC_SUBTITLE;
+        const double line_left = PX(p.x0);
+        const double maxw = center ? avail_w : std::max(pw - margin - line_left, 40.0);
+        // 逐 UTF-8 字符换行（不截断内容）
+        const double line_h = size * 1.45;
+        double cur_y = PY(p.y0) - size; // 首行基线（bbox 顶部往下一个字号）
+        std::string line;
+        size_t pos = 0;
+        auto FlushLine = [&]() {
+            if (line.empty()) return;
+            const double wtxt = HPDF_Page_TextWidth(page, line.c_str());
+            const double tx = center ? (pw - wtxt) / 2 : line_left;
+            HPDF_Page_BeginText(page);
+            HPDF_Page_TextOut(page, tx, cur_y, line.c_str());
+            HPDF_Page_EndText(page);
+            cur_y -= line_h;
+            line.clear();
+        };
+        while (pos < p.text.size()) {
+            const size_t l = Utf8CharLen(p.text, pos);
+            std::string next_line = line + p.text.substr(pos, l);
+            if (!line.empty() && HPDF_Page_TextWidth(page, next_line.c_str()) > maxw) {
+                FlushLine();
+                continue; // 当前字符开新行
+            }
+            line = next_line;
+            pos += l;
+        }
+        FlushLine();
+    }
+    return page;
+}
+
 /** 矢量页：按锚点单元格 bbox 重绘表格 + 文本，追加为 pdf 的一页。
  *  返回页面；无 bbox（cells < 2 或尺寸非法）或无字体返回 nullptr（调用方降级为截图页）。 */
 HPDF_Page AddVectorPage(HPDF_Doc pdf, HPDF_Font font, const PipelineResult &r, std::string *err) {
+    // 文档模式（P6）：段落版式页，无表格边框
+    if (r.is_doc) return AddDocVectorPage(pdf, font, r, err);
     // ---- 前置检查：所有锚点都需要有效 bbox ----
     if (r.cells.size() < 2 || !font) return nullptr;
     float tx0 = 1e30f, ty0 = 1e30f, tx1 = -1e30f, ty1 = -1e30f;

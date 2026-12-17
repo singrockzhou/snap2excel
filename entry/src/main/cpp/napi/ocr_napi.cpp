@@ -131,6 +131,24 @@ static void CompleteRecognize(napi_env env, napi_status status, void *data) {
         }
         napi_set_named_property(env, outer, "rows", rowsArr);
 
+        // 文档模式（P6）：isDoc + 段落列表与类型（0正文 1标题 2副标题 3节标题 4列表项）
+        napi_value isDocV;
+        napi_get_boolean(env, ctx->result.is_doc, &isDocV);
+        napi_set_named_property(env, outer, "isDoc", isDocV);
+        napi_value parasArr;
+        napi_create_array(env, &parasArr);
+        napi_value typesArr;
+        napi_create_array(env, &typesArr);
+        for (size_t i = 0; i < ctx->result.paragraphs.size(); ++i) {
+            napi_value v, t;
+            napi_create_string_utf8(env, ctx->result.paragraphs[i].text.c_str(), NAPI_AUTO_LENGTH, &v);
+            napi_set_element(env, parasArr, static_cast<uint32_t>(i), v);
+            napi_create_int32(env, ctx->result.paragraphs[i].type, &t);
+            napi_set_element(env, typesArr, static_cast<uint32_t>(i), t);
+        }
+        napi_set_named_property(env, outer, "paragraphs", parasArr);
+        napi_set_named_property(env, outer, "paragraphTypes", typesArr);
+
         napi_value rowCountV, colCountV, engineV, costV;
         napi_create_int32(env, static_cast<int32_t>(ctx->result.rows.size()), &rowCountV);
         napi_create_int32(env, ctx->result.cols, &colCountV);

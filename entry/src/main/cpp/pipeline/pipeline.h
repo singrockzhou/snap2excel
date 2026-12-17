@@ -31,10 +31,32 @@ struct CellInfo {
     std::vector<float> bbox;   // 8 值原图坐标；空 = 无（PDF 矢量还原不可用时走截图兜底）
 };
 
+// ---- 文档模式（P6）----
+// 非表格版式（句子列表/带标题与列表的文档）不再硬套表格结构：识别后按
+// det/rec 文本块聚类成行、合并折行成段落，并按几何特征分类，导出层按
+// 类型还原层级样式（标题居中、节标题加粗、列表缩进、正文平铺）。
+enum DocParaType {
+    DOC_BODY = 0,      // 正文
+    DOC_TITLE = 1,     // 大标题（字号显著大于正文）
+    DOC_SUBTITLE = 2,  // 副标题（次大字号且水平居中）
+    DOC_HEADING = 3,   // 节标题（"一、""（一）"等章节序号开头）
+    DOC_LIST = 4,      // 列表项（"1." "•"等编号/符号开头）
+};
+
+struct DocParagraph {
+    std::string text;      // UTF-8（折行已合并，无换行符）
+    int type = DOC_BODY;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0; // 段落外接框（原图坐标）
+    float height = 0;      // 首行文本高度（字号依据）
+};
+
 struct PipelineResult {
     std::vector<std::vector<std::string>> rows; // 稠密二维网格（合并覆盖位置为空串）
     int cols = 0;                               // 网格列数（n_cols）
     std::vector<CellInfo> cells;                // 锚点单元格（结构顺序）
+    // 文档模式（is_doc=true 时有效；rows/cells 为每段一行的单列网格，保序）
+    bool is_doc = false;
+    std::vector<DocParagraph> paragraphs;
     long long costMs = 0;
     std::string engine; // self-mslite / mock
     std::string error;  // 非空 = 失败原因

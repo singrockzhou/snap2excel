@@ -193,3 +193,65 @@ DocumentViewPicker 保存。导出为无状态设计：独立重跑识别（设�
 3. 多图合并 PDF 真机实测（相册需 ≥2 张表格图）——C++/NAPI/ArkTS 全链路已被主机
    multipdf 阶段与合成数据覆盖，真机仅差 UI 多选人工操作。
 4. 数值列语义是启发式：整列大整数（≥8 位无小数点）会被当 ID 列按文本写。
+
+## P6：复杂版式分流（2026-12-17 下午）
+
+用户反馈：输入结构稍复杂（句子列表/带层级文档/复杂合并表）时结果失效。
+三张真实测试图（账户余额表 / Unit 2 重点句子 / 人力资源规划书）驱动修复。
+
+### 定位的根因
+
+1. **det 坐标回映射 bug（老 bug，非方形图暴露）**：det letterbox 是等比缩放，
+   但回映射 x/y 分别除以 `kDetW/img.w`、`kDetH/img.h`——竖高图上 x 全部压缩
+   失真。test_table.png 接近方形，P1~P5 全部 GT 验证恰好没暴露。修复：单一
+   等比 ratio。修复后 e2e GT 仍 20/20（无回归）。
+2. **rec 超宽行压缩崩坏**：`Preprocess` 把等效宽 >320 的行压缩到 320 画布，
+   文档长句（等效宽 900+）字形 3 倍压扁 → "Asarockmusiclov" 类粘连漏字。
+   修复：`RecLineText` 分段识别——等效宽 300/段、段间重叠 64、切分点吸附
+   垂直投影谷底（字符间隙，`FindValleyX`）、CTC 文本重叠去重拼接
+   （`MergeRecSegments`：精确重叠 → acc 去尾/next 去首 1 字符容错）。
+3. **SLANet 对非表格硬套表格结构**：文档图输出单列/两列伪表，文本被塞进
+   大块单元格。修复：版式三路分流（见下）。
+
+### 版式三路分流（pipeline.cpp 步骤 4b）
+
+- 结构成功（n_cols≥2 且 cells≥2）→ 原表格路径（colspan/rowspan 只在这里有）；
+- 结构失败但 det 框多列对齐 → **几何网格重建** `RebuildGridByGeometry`
+  （doc_layout.cpp）：行聚类 + x0 列位聚类（相邻差 <0.8×行高）+ 列频率过滤
+  （≥30% 行）+ 平均每行块数 ≥1.5 才触发；产出无合并信息的网格（行列保位）。
+  余额表实测 18 行 × 6 列（截图自带 Excel 界面边缘会混入少量噪声行）；
+- 其余（单列/左对齐聚焦）→ **文档模式** `BuildParagraphs`：行聚类（cy 聚合、
+  组内 x0 排序拼接）→ 折行合并成段落（编号/符号开头强制断段；前段尾非终结
+  标点放宽行距；字号相近才合并，标题不吸并）→ 层级分类（h≥1.3×中位数=标题 /
+  首段居中短文本=标题 / h≥1.08 且居中=副标题 / "一、"=节标题 / 编号•=列表 /
+  其余=正文），保持原图阅读顺序与缩进。
+
+### 导出侧
+
+- DOCX `ExportDocxDocument`：段落流（无 w:tbl），标题居中加粗 18pt、副标题
+  居中 14pt、节标题加粗 15pt、列表缩进 420 twips、正文 12pt；
+- PDF `AddDocVectorPage`：按段落 bbox 版式重绘（无表格边框），标题/副标题
+  页面居中、其余按识别 x0 缩进，字号按行高比例映射（clamp 6~26pt），
+  长段逐字符自动换行不截断；
+- XLSX：文档模式 rows 即单列网格，现有路径直接可用；
+- NAPI recognizeTable 返回 isDoc/paragraphs/paragraphTypes；
+  ArkTS TableResult 扩展 + Index.ets 文档模式段落预览（标题居中加粗、列表缩进）。
+
+### 验证（tools/p4 host_validate doc + check_exports.py --doc）
+
+- balance：is_doc=0，几何重建 18×6，xlsx/docx/pdf 三格式 PASS；
+- sentences：is_doc=1，14 段（标题+说明+12 句，中英文各归本句，序号列表）；
+- plan：is_doc=1，6 段（标题/节标题/4 个 bullet 各一段，折行完整合并）；
+- check_exports --doc 9/9：python-docx 断言段落样式（居中+加粗）、
+  pypdf 文本层关键词命中（sentences 3/3、plan 4/4）、矢量 PDF 结构精确；
+- 回归：e2e GT 20/20、numeric/multipdf（p5c）PASS；
+- OHOS 构建：hvigor assembleHap BUILD SUCCESSFUL（C++ 新文件 doc_layout.cpp +
+  NAPI + ArkTS 全链编译，签名 HAP 产出）。
+
+### 已知上限（记录，不修）
+
+- rec 精度：mobile SVTR 对小字英文仍有误识（"Righat"/"Bejing"/重复片段）——
+  分段拼接只能消结构错误，字符精度受模型上限约束；
+- det 连框：紧密居中的标题+副标题偶发连成一个框（DBNet 特性），层级会粗化；
+- 几何重建无合并信息（复杂表的 rowspan 需 SLANet 结构成功才有）；
+- 截图自带的窗口边缘 UI 元素（Excel 行号列标）会混入识别结果。
