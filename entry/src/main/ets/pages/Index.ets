@@ -449,7 +449,7 @@ struct Index {
     }
   }
 
-  /** 付费墙（一次性买断会员：早鸟价 ¥18 / 正常价 ¥28） */
+  /** 付费墙（一次性买断会员：早鸟价 ¥18 / 正常价 ¥28），与新首页卡片风格统一 */
   @Builder
   PaywallOverlay() {
     Column() {
@@ -463,15 +463,17 @@ struct Index {
         })
 
       Column({ space: 14 }) {
-        Row() {
+        Row({ space: 8 }) {
           Text('开通永久会员')
             .fontSize(20)
             .fontWeight(FontWeight.Bold)
+            .fontColor(COLOR_TEXT)
+          this.Chip('一次买断 · 非订阅', true)
           Blank()
-          Text('关闭')
-            .fontSize(14)
-            .fontColor('#888888')
-            .padding(4)
+          Text('✕')
+            .fontSize(18)
+            .fontColor('#8A909C')
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .onClick(() => {
               if (!this.purchasing) {
                 this.closePaywall();
@@ -481,85 +483,87 @@ struct Index {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        Text('一次买断 · 永久有效 · 非订阅，不会自动续费')
-          .fontSize(13)
-          .fontColor('#666666')
-          .width('100%')
-
         if (this.payReason !== '') {
           Text(this.payReason)
             .fontSize(12)
-            .fontColor('#B8860B')
+            .fontColor('#8A6D1D')
             .width('100%')
             .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .backgroundColor('#FFF8E1')
             .borderRadius(8)
         }
 
-        // 价格区：同时展示早鸟价 ¥18 与正常价 ¥28，主价按当前档位
+        // 价格区：主色渐变卡，主价按当前档位（早鸟 ¥18 / 正常 ¥28）
         Column({ space: 8 }) {
-          Row({ space: 8 }) {
-            Text(this.earlyBird ? '早鸟价' : '正常价')
+          Row({ space: 10 }) {
+            Text(this.earlyBird ? '限时早鸟价' : '正常价')
               .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.earlyBird ? '#D9483F' : '#3D6FD9')
+              .backgroundColor(Color.White)
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .borderRadius(12)
+            Blank()
+            Text('永久有效 · 不自动续费')
+              .fontSize(11)
               .fontColor('#FFFFFF')
-              .backgroundColor(this.earlyBird ? '#D9534F' : '#1F1F1F')
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(4)
+              .opacity(0.75)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row({ space: 10 }) {
             Text(`¥${MembershipService.currentPrice()}`)
-              .fontSize(36)
+              .fontSize(42)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#D9534F')
+              .fontColor(Color.White)
             Text('一次性买断')
               .fontSize(13)
-              .fontColor('#888888')
-          }
-          .alignItems(VerticalAlign.Bottom)
-
-          if (this.earlyBird) {
-            Row({ space: 8 }) {
+              .fontColor('#FFFFFF')
+              .opacity(0.85)
+            Blank()
+            if (this.earlyBird) {
               Text(`正常价 ¥${PRICE_STD}`)
                 .fontSize(13)
-                .fontColor('#999999')
-                .decoration({ type: TextDecorationType.LineThrough, color: '#999999' })
-              Text('当前处于早鸟优惠期，按早鸟价购买')
-                .fontSize(12)
-                .fontColor('#B8860B')
-            }
-          } else {
-            Row({ space: 8 }) {
+                .fontColor('#FFFFFF')
+                .opacity(0.7)
+                .decoration({ type: TextDecorationType.LineThrough, color: '#FFFFFF' })
+            } else {
               Text(`早鸟价 ¥${PRICE_EARLY}`)
                 .fontSize(13)
-                .fontColor('#999999')
-                .decoration({ type: TextDecorationType.LineThrough, color: '#999999' })
-              Text('早鸟优惠已结束，按正常价售卖')
-                .fontSize(12)
-                .fontColor('#888888')
+                .fontColor('#FFFFFF')
+                .opacity(0.7)
+                .decoration({ type: TextDecorationType.LineThrough, color: '#FFFFFF' })
             }
           }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom)
+
+          Text(this.earlyBird ? '当前处于早鸟优惠期，按早鸟价购买，恢复购买同价' : '早鸟优惠已结束，按正常价售卖')
+            .fontSize(11)
+            .fontColor('#FFFFFF')
+            .opacity(0.75)
+            .width('100%')
+        }
+        .width('100%')
+        .padding(16)
+        .borderRadius(14)
+        .linearGradient({
+          angle: 135,
+          colors: [[COLOR_MAIN, 0], ['#3D7BFA', 1]]
+        })
+
+        // 权益说明
+        Column({ space: 9 }) {
+          this.Benefit('解锁 Excel（.xlsx）导出，保留合并单元格与样式')
+          this.Benefit('图片 / 截图识别、Word 与 PDF（含合并 PDF）导出继续免费')
+          this.Benefit('一次付费永久有效，无需续费，不存在自动扣费')
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .padding(14)
-        .backgroundColor('#FAFAFA')
+        .backgroundColor('#F7F9FB')
         .borderRadius(12)
-
-        // 权益说明
-        Column({ space: 6 }) {
-          Text('· 解锁 Excel（.xlsx）导出，保留合并单元格与样式')
-            .fontSize(13)
-            .fontColor('#333333')
-          Text('· 图片 / 截图识别、Word 与 PDF（含合并 PDF）导出继续免费')
-            .fontSize(13)
-            .fontColor('#333333')
-          Text('· 一次付费，永久有效，无需续费，不存在自动扣费')
-            .fontSize(13)
-            .fontColor('#333333')
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding(12)
-        .backgroundColor('#F5F7FA')
-        .borderRadius(10)
 
         if (this.payNotice !== '') {
           Text(this.payNotice)
@@ -572,36 +576,56 @@ struct Index {
           .width('100%')
           .height(46)
           .fontSize(16)
-          .backgroundColor('#1F1F1F')
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color.White)
+          .backgroundColor(COLOR_MAIN)
           .enabled(!this.purchasing)
           .onClick(() => this.onBuy())
 
         Button(this.purchasing ? '请稍候…' : '恢复购买')
           .width('100%')
-          .height(40)
+          .height(42)
           .fontSize(14)
-          .fontColor('#4A90D9')
-          .backgroundColor(Color.Transparent)
+          .fontColor(COLOR_TEXT)
+          .backgroundColor(Color.White)
+          .border({ width: 1, color: '#D5D9E0' })
           .enabled(!this.purchasing)
           .onClick(() => this.onRestore())
 
         Text('通过华为应用市场（IAP）完成支付，实际价格以支付页为准；更换设备或重新安装后可点“恢复购买”找回权益。')
           .fontSize(11)
-          .fontColor('#999999')
+          .fontColor('#A0A6B0')
           .width('100%')
       }
       .width('100%')
       .constraintSize({ maxWidth: 560 })
       .backgroundColor(Color.White)
-      .borderRadius(16)
+      .borderRadius(20)
       .padding({ left: 20, right: 20, top: 18, bottom: 22 })
       .margin({ bottom: 12 })
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('rgba(0, 0, 0, 0.45)')
+    .backgroundColor('rgba(15, 23, 42, 0.45)')
     .justifyContent(FlexAlign.End)
     .alignItems(HorizontalAlign.Center)
+  }
+
+  /** 付费墙权益条目 */
+  @Builder
+  Benefit(txt: string) {
+    Row({ space: 8 }) {
+      Text('✓')
+        .fontSize(13)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#3C8C50')
+      Text(txt)
+        .fontSize(13)
+        .fontColor(COLOR_TEXT)
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
   }
 
   /** 文档模式段落字号（与 DOC 类型映射：1标题 2副标题 3节标题 4列表 0正文）。 */
