@@ -133,6 +133,12 @@ struct Index {
       .enabled(!this.running)
       .onClick(() => this.runBuiltinTest())
 
+    Button(this.running ? '自测中…' : '内置文档自测（P6 文档模式）')
+      .width('100%')
+      .backgroundColor('#5AA86B')
+      .enabled(!this.running)
+      .onClick(() => this.runBuiltinDocTest())
+
     Text(this.message)
       .fontSize(13)
       .fontColor('#666666')
@@ -248,6 +254,30 @@ struct Index {
         : (err && typeof (err as ESObject).message === 'string') ? (err as ESObject).message as string
         : String(err);
       this.message = `自测失败：${msg}`;
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** 文档模式真机自测（P6）：内置非表格样张（人力资源规划书）验证分流+段落层级。 */
+  private async runBuiltinDocTest(): Promise<void> {
+    this.running = true;
+    this.message = '内置文档样张识别中…';
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const path: string = await OcrService.builtinDocTestImagePath(ctx);
+      this.imagePath = `file://${path}`;
+      const res: TableResult = await OcrService.recognize(path, ctx);
+      this.result = res;
+      this.message = res.isDoc === true
+        ? `完成：文档模式 ${res.paragraphs?.length ?? 0} 段，耗时 ${res.costMs} ms（引擎：${res.engine}）`
+        : `完成：${res.rowCount} 行 × ${res.colCount} 列，耗时 ${res.costMs} ms（引擎：${res.engine}）`;
+    } catch (err) {
+      const msg: string = typeof err === 'string' ? err
+        : err instanceof Error ? err.message
+        : (err && typeof (err as ESObject).message === 'string') ? (err as ESObject).message as string
+        : String(err);
+      this.message = `文档自测失败：${msg}`;
     } finally {
       this.running = false;
     }

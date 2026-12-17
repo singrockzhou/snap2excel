@@ -18,6 +18,16 @@ export class OcrService {
     return dst;
   }
 
+  /** 内置文档测试图（P6）：非表格版式样张，真机验证文档模式分流与段落导出。 */
+  static async builtinDocTestImagePath(context: common.UIAbilityContext): Promise<string> {
+    const dst: string = `${context.cacheDir}/test_doc.png`;
+    const data: Uint8Array = await context.resourceManager.getRawFileContent('test/test_doc.png');
+    const f = fileIo.openSync(dst, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    fileIo.writeSync(f.fd, data.buffer as ArrayBuffer);
+    fileIo.closeSync(f.fd);
+    return dst;
+  }
+
   static async recognize(imageUri: string, context: common.UIAbilityContext): Promise<TableResult> {
     // 模型目录：首次调用时从 rawfile 复制到沙箱 filesDir/models
     const modelDir: string = await ModelManager.ensureModels(context);
