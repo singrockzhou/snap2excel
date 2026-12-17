@@ -91,6 +91,9 @@ struct Index {
       : '离线表格识别 · 转Excel / Word / PDF')
       .fontSize(13)
       .fontColor('#888888')
+    Text('v0.6.1 · P6 文档模式')
+      .fontSize(11)
+      .fontColor('#AAAAAA')
 
     // 图片预览区
     Column() {
