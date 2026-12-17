@@ -84,13 +84,14 @@ struct Index {
       Column() {
         this.Header()
         if (this.isWide) {
-          // PC（2in1）宽窗双栏：左输入流、右结果与导出，各栏独立滚动
-          Row({ space: 16 }) {
+          // 宽窗双栏：左输入流、右结果与导出，各栏独立滚动
+          Row({ space: 20 }) {
             Scroll() {
               Column() {
                 this.InputCard()
               }
               .width('100%')
+              .padding({ bottom: 20 })
             }
             .scrollable(ScrollDirection.Vertical)
             .scrollBar(BarState.Off)
@@ -102,6 +103,7 @@ struct Index {
                 this.ResultCard()
               }
               .width('100%')
+              .padding({ bottom: 20 })
             }
             .scrollable(ScrollDirection.Vertical)
             .scrollBar(BarState.Off)
@@ -111,6 +113,7 @@ struct Index {
           .width('100%')
           .layoutWeight(1)
           .alignItems(VerticalAlign.Top)
+          .padding({ top: 8 })
           .constraintSize({ maxWidth: BP_CONTENT_MAX })
         } else {
           Scroll() {
@@ -126,7 +129,7 @@ struct Index {
           .layoutWeight(1)
           .width('100%')
         }
-        Text('v1.7.4 · 截图识表 · 免费识别 + 会员买断导出 Excel')
+        Text('v1.7.5 · 截图识表 · 免费识别 + 会员买断导出 Excel')
           .fontSize(11)
           .fontColor('#A9AFB8')
           .width('100%')
@@ -158,7 +161,7 @@ struct Index {
     Row({ space: 12 }) {
       Column({ space: 3 }) {
         Text('截图识表')
-          .fontSize(this.isCompact ? 20 : 26)
+          .fontSize(this.isWide ? 28 : (this.isCompact ? 20 : 26))
           .fontWeight(FontWeight.Bold)
           .fontColor(COLOR_TEXT)
         Text('离线识别表格截图')
@@ -195,7 +198,7 @@ struct Index {
     }
     .width('100%')
     .alignItems(VerticalAlign.Center)
-    .padding({ top: 4, bottom: 4 })
+    .padding({ top: 4, bottom: this.isWide ? 10 : 4 })
     .constraintSize({ maxWidth: BP_CONTENT_MAX })
   }
 
@@ -218,22 +221,22 @@ struct Index {
         // 空态：点击整卡选图
         Column({ space: 10 }) {
           Text('＋')
-            .fontSize(this.isCompact ? 34 : 42)
+            .fontSize(this.isWide ? 48 : (this.isCompact ? 34 : 42))
             .fontWeight(FontWeight.Lighter)
             .fontColor(COLOR_MAIN)
           Text('点击选择表格截图')
-            .fontSize(this.isCompact ? 15 : 17)
+            .fontSize(this.isWide ? 18 : (this.isCompact ? 15 : 17))
             .fontWeight(FontWeight.Medium)
             .fontColor(COLOR_TEXT)
           Text('支持拍照 / 截图 / 多选（最多 9 张）')
-            .fontSize(12)
+            .fontSize(this.isWide ? 13 : 12)
             .fontColor(COLOR_SUB)
           Text('拍照自动矫正去阴影 · 文档截图多图可合并导出 PDF')
-            .fontSize(12)
+            .fontSize(this.isWide ? 13 : 12)
             .fontColor(COLOR_SUB)
         }
         .width('100%')
-        .padding({ top: this.isCompact ? 24 : 40, bottom: this.isCompact ? 24 : 40 })
+        .padding({ top: this.isWide ? 64 : (this.isCompact ? 24 : 40), bottom: this.isWide ? 64 : (this.isCompact ? 24 : 40) })
         .justifyContent(FlexAlign.Center)
         .border({ width: 1.5, color: '#C6CDD8', style: BorderStyle.Dashed })
         .borderRadius(16)
@@ -371,7 +374,7 @@ struct Index {
       }
     }
     .width('100%')
-    .padding(16)
+    .padding(this.isWide ? 20 : 16)
     .backgroundColor(COLOR_CARD)
     .borderRadius(16)
   }
@@ -382,16 +385,17 @@ struct Index {
     if (this.result === null) {
       Column({ space: 8 }) {
         Text('识别结果')
-          .fontSize(15)
+          .fontSize(this.isWide ? 16 : 15)
           .fontWeight(FontWeight.Medium)
           .fontColor(COLOR_TEXT)
         Text('选择图片并识别后，表格 / 文档结果与导出入口将显示在这里')
-          .fontSize(12)
+          .fontSize(this.isWide ? 13 : 12)
           .fontColor('#A0A6B0')
           .width('100%')
       }
       .width('100%')
-      .padding(16)
+      .padding(this.isWide ? 20 : 16)
+      .constraintSize({ minHeight: this.isWide ? 280 : 0 })
       .alignItems(HorizontalAlign.Start)
       .backgroundColor('#FAFBFC')
       .borderRadius(16)
