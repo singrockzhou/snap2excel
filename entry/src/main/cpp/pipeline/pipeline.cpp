@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "imgproc.h"
 #include "doc_layout.h"
@@ -37,37 +38,57 @@ bool RecOnce(mslite::Model &rec, const Image &crop, const std::vector<std::strin
     return true;
 }
 
-bool IsContByte(unsigned char c) { return (c & 0xC0) == 0x80; }
+// ---- rec 单段推理（带字位置，P6.1）：返回字符序列 + 各字时间步中心 ----
+// 用于分段拼接按字符在行内的 x 位置去重（同一字只取一次，取离裁切边缘更远的读数）。
+struct RecPosChar {
+    std::string ch;
+    float t; // 时间步中心（0..t_len-1）
+};
 
-/** 分段识别结果拼接：找 acc 尾部与 next 头部最长重复段（≥2 字符，且拼接点
- *  是 next 的 UTF-8 字符边界）去重合并。切分可能损伤边界字符，依次尝试
- *  精确重叠 → acc 去尾 1 字符 → next 去首 1 字符；全部失败直接拼接。 */
-std::string MergeRecSegments(const std::string &acc, const std::string &next) {
-    // 尝试：offset_next ∈ {0,1}（段首受损跳过），offset_acc ∈ {0,1}（段尾受损丢弃）
-    for (int off_n = 0; off_n <= 1; ++off_n) {
-        if (off_n == 1 && (next.size() < 4 || IsContByte(static_cast<unsigned char>(next[1])))) continue;
-        const std::string n2 = off_n == 0 ? next : next.substr(1);
-        for (int off_a = 0; off_a <= 1; ++off_a) {
-            if (off_a == 1 && acc.size() < 4) continue;
-            const std::string a2 = off_a == 0 ? acc : acc.substr(0, acc.size() - 1);
-            const size_t kmax = std::min(a2.size(), n2.size());
-            for (size_t k = kmax; k >= 2; --k) {
-                if (IsContByte(static_cast<unsigned char>(n2[k]))) continue; // 字符边界检查
-                if (a2.compare(a2.size() - k, k, n2, 0, k) == 0)
-                    return off_a == 0 ? (a2 + n2.substr(k)) : (a2 + ' ' + n2.substr(k));
-            }
-        }
+bool RecOncePos(mslite::Model &rec, const Image &crop, const std::vector<std::string> &charset,
+                std::vector<RecPosChar> *chars, int *rw, int *t_len, std::string *err) {
+    std::vector<float> in;
+    int rw_local = 0;
+    ocr::RecPostprocessor::Preprocess(crop, &in, &rw_local);
+    std::vector<mslite::Model::OutputBuffer> outs;
+    if (!rec.Run({{0, in.data()}}, &outs, err) || outs.empty()) return false;
+    const mslite::TensorInfo &oi = outs[0].info;
+    if (oi.shape.size() != 3 || oi.shape[1] <= 0 || oi.shape[2] <= 0) {
+        if (err) *err = "rec 输出 shape 异常: " + mslite::ShapeToString(oi);
+        return false;
     }
-    return acc + next;
+    const int T = static_cast<int>(oi.shape[1]);
+    const int C = static_cast<int>(oi.shape[2]);
+    const float *logits = reinterpret_cast<const float *>(outs[0].bytes.data());
+    chars->clear();
+    int prev = -1;
+    for (int t = 0; t < T; ++t) {
+        const float *row = logits + static_cast<size_t>(t) * C;
+        int best = 0;
+        for (int c = 1; c < C; ++c)
+            if (row[c] > row[best]) best = c;
+        if (best != prev && best != 0 && best - 1 < static_cast<int>(charset.size())) {
+            RecPosChar rc;
+            rc.ch = charset[best - 1];
+            rc.t = static_cast<float>(t) + 0.5f;
+            chars->push_back(std::move(rc));
+        }
+        prev = best;
+    }
+    if (rw) *rw = rw_local;
+    if (t_len) *t_len = T;
+    return true;
 }
 
 /** 垂直投影谷底：[lo, hi] 内暗像素计数最少的列（字符间隙处投影低）。
- *  用于把 rec 分段切分点落在字符间隙，避免切坏字符。 */
-int FindValleyX(const Image &crop, int lo, int hi) {
+ *  用于把 rec 分段切分点落在字符间隙，避免切坏字符。
+ *  P6.1：并列取离 target 最近者；最小暗列仍 > 行高/8（窗口内无干净间隙，
+ *  避免切进字符内部笔画间隙）时回退 target 不强行切。 */
+int FindValleyX(const Image &crop, int lo, int hi, int target) {
     lo = std::max(0, lo);
     hi = std::min(crop.w - 1, hi);
-    if (lo > hi) return (lo + hi) / 2;
-    int best_x = (lo + hi) / 2, best_cnt = INT_MAX;
+    if (lo > hi) return target;
+    int best_x = target, best_cnt = INT_MAX;
     for (int x = lo; x <= hi; ++x) {
         int cnt = 0;
         for (int y = 0; y < crop.h; ++y) {
@@ -75,18 +96,21 @@ int FindValleyX(const Image &crop, int lo, int hi) {
             const int gray = (p[0] + p[1] + p[2]) / 3;
             if (gray < 150) ++cnt;
         }
-        if (cnt < best_cnt) {
+        if (cnt < best_cnt ||
+            (cnt == best_cnt && std::abs(x - target) < std::abs(best_x - target))) {
             best_cnt = cnt;
             best_x = x;
         }
     }
+    if (best_cnt > std::max(3, crop.h / 4)) return target;
     return best_x;
 }
-
-/** 一行文本识别（P6）：等效宽 ≤ 320 直识；超宽行（文档长句，等效宽可达
- *  900+，直接压缩到 320 会字形崩坏导致漏字/粘连）按等效宽 300 分段、
- *  段间重叠 48（约 4~5 个字符供文本对齐），切分点吸附到字符间隙（垂直
- *  投影谷底），逐段识别后按重叠去重拼接。 */
+/** 一行文本识别（P6.1）：等效宽 ≤ 320 直识；超宽行按等效宽 300 分段、
+ *  段间重叠 140（约 3 汉字），切分点吸附字符间隙（垂直投影谷底）。
+ *  段间拼接按字符位置（P6.1 位置拼接）：每段 rec 输出带时间步，时间步线性
+ *  映射回行内 x 坐标；段间重叠区取一个干净间隙作切点，x 在切点左侧的字取
+ *  上一段读数、右侧取下一段读数——同一字只保留一次，不依赖两次识别的文本
+ *  是否一致（文本重叠对齐在 rec 有差异时会重字/漏字）。 */
 std::string RecLineText(mslite::Model &rec, const Image &crop,
                         const std::vector<std::string> &charset, std::string *err) {
     const double equiv = static_cast<double>(crop.w) * ocr::RecPostprocessor::kRecH /
@@ -96,12 +120,17 @@ std::string RecLineText(mslite::Model &rec, const Image &crop,
         if (!RecOnce(rec, crop, charset, &t, err)) return "";
         return t;
     }
-    // 分段（原图像素口径），切分点吸附字符间隙
+    // ---- 1. 构造分段（原图像素口径）----
     const double px_per_equiv = crop.h / static_cast<double>(ocr::RecPostprocessor::kRecH);
     const int seg_w = static_cast<int>(300.0 * px_per_equiv);
-    const int step = std::max(1, static_cast<int>(236.0 * px_per_equiv)); // 300-64 等效
+    const int step = std::max(1, static_cast<int>(160.0 * px_per_equiv)); // 300-140 等效（重叠 ~3 汉字）
     const int search = std::max(6, static_cast<int>(0.5f * crop.h));
-    std::string acc;
+    struct RecSeg {
+        int x0 = 0, w = 0;
+        int content_w = 0, t_len = 0;
+        std::vector<RecPosChar> chars;
+    };
+    std::vector<RecSeg> segs;
     int x = 0;
     while (x < crop.w) {
         int w = std::min(seg_w, crop.w - x);
@@ -113,19 +142,171 @@ std::string RecLineText(mslite::Model &rec, const Image &crop,
         }
         // 后续段：起点吸附到 x±search 内的投影谷底（字符间隙）
         if (x > 0 && x + w < crop.w) {
-            const int vx = FindValleyX(crop, x - search, x + search);
+            const int vx = FindValleyX(crop, x - search, x + search, x);
             w = std::min(crop.w - vx, seg_w + (x - vx > 0 ? x - vx : 0));
             x = vx;
             w = std::min(w, crop.w - x);
         }
-        const Image seg = imgproc::CropRect(crop, x, 0, w, crop.h);
-        std::string t;
-        if (!RecOnce(rec, seg, charset, &t, err)) return "";
-        acc = acc.empty() ? t : MergeRecSegments(acc, t);
+        // 段尾同样吸附到字符间隙：否则 300 等效宽处硬切进字符中间，
+        // 段尾半个字会被 rec 认成乱码字（栏/非/车/坤/纟…）
+        const int end_nom = x + w;
+        if (end_nom < crop.w) {
+            const int ve = FindValleyX(crop, end_nom - search, end_nom + search, end_nom);
+            if (ve > x + 2) w = ve - x;
+        }
+        RecSeg s;
+        s.x0 = x;
+        s.w = w;
+        segs.push_back(std::move(s));
         if (x + w >= crop.w) break;
         x += step;
     }
-    return acc;
+    // ---- 2. 逐段识别（带字位置）----
+    for (RecSeg &s : segs) {
+        const Image seg = imgproc::CropRect(crop, s.x0, 0, s.w, crop.h);
+        if (!RecOncePos(rec, seg, charset, &s.chars, &s.content_w, &s.t_len, err)) return "";
+    }
+    // ---- 3. 各段字符带行内 x 与「离裁切边缘距离」----
+    // 时间步 t → 画布 x_in = t * kRecW / t_len；画布内容宽 content_w 对应段宽 w。
+    struct PChar {
+        std::string ch;
+        float x = 0;      // 行内 x（原图像素）
+        float margin = 0; // 离本段裁切左右缘的较小距离（越大越可靠）
+    };
+    std::vector<std::vector<PChar>> seg_chars(segs.size());
+    for (size_t i = 0; i < segs.size(); ++i) {
+        const RecSeg &s = segs[i];
+        if (s.t_len <= 0 || s.content_w <= 0) continue;
+        const float in_per_t = static_cast<float>(ocr::RecPostprocessor::kRecW) /
+                               static_cast<float>(s.t_len);
+        const float px_per_in = static_cast<float>(s.w) / static_cast<float>(s.content_w);
+        // 段内裁切边（非行首/行尾）：紧贴裁切边的字是切坏字符的残片读数
+        // （如“流”被切掉右边 → 认成“氵”），丢弃，由邻段重叠区提供完整读数。
+        const bool left_cut = i > 0;
+        const bool right_cut = i + 1 < segs.size();
+        const float edge_drop = 0.15f * static_cast<float>(crop.h);
+        for (const RecPosChar &c : s.chars) {
+            const float xin = c.t * in_per_t;
+            // 右侧填充区（画布 content_w 之后）无字；行尾末字可能压在边界上，留 1 步容差
+            if (xin > static_cast<float>(s.content_w) + in_per_t) continue;
+            const float xa = static_cast<float>(s.x0) + xin * px_per_in;
+            const float ml = left_cut ? (xa - static_cast<float>(s.x0)) : 1e9f;
+            const float mr = right_cut ? (static_cast<float>(s.x0 + s.w) - xa) : 1e9f;
+            const float m = std::min(ml, mr);
+            if (m < edge_drop) continue;
+            PChar pc;
+            pc.ch = c.ch;
+            pc.x = xa;
+            pc.margin = m;
+            seg_chars[i].push_back(std::move(pc));
+        }
+    }
+    // ---- 4. 相邻段重叠区编辑距离对齐合并 ----
+    // 重叠区 [B.x0, A 右缘] 内两段各读到同一串字（可能 1~2 字 rec 差异）：
+    // 编辑距离对齐后逐位合并——相同字取离裁切边缘更远的读数；不同字取更可靠者。
+    // 重叠区外的字直接保留。这样避免按 x 硬切带来的边界漏字/重字。
+    auto AlignMerge = [](const std::vector<PChar> &a, const std::vector<PChar> &b) {
+        const int na = static_cast<int>(a.size());
+        const int nb = static_cast<int>(b.size());
+        if (na == 0) return b;
+        if (nb == 0) return a;
+        std::vector<std::vector<int>> dp(static_cast<size_t>(na + 1),
+                                         std::vector<int>(static_cast<size_t>(nb + 1), 0));
+        for (int i = 0; i <= na; ++i) dp[static_cast<size_t>(i)][0] = i;
+        for (int j = 0; j <= nb; ++j) dp[0][static_cast<size_t>(j)] = j;
+        // 替换代价 2（等价删+插）：避免错位时被“错字替换”带偏
+        for (int i = 1; i <= na; ++i) {
+            for (int j = 1; j <= nb; ++j) {
+                const int sub = dp[static_cast<size_t>(i - 1)][static_cast<size_t>(j - 1)] +
+                                (a[static_cast<size_t>(i - 1)].ch ==
+                                         b[static_cast<size_t>(j - 1)].ch
+                                     ? 0
+                                     : 2);
+                int best = std::min(sub, dp[static_cast<size_t>(i - 1)][static_cast<size_t>(j)] + 1);
+                best = std::min(best, dp[static_cast<size_t>(i)][static_cast<size_t>(j - 1)] + 1);
+                dp[static_cast<size_t>(i)][static_cast<size_t>(j)] = best;
+            }
+        }
+        std::vector<PChar> rev;
+        int i = na, j = nb;
+        while (i > 0 || j > 0) {
+            if (i > 0 && j > 0) {
+                const int sub = dp[static_cast<size_t>(i - 1)][static_cast<size_t>(j - 1)] +
+                                (a[static_cast<size_t>(i - 1)].ch ==
+                                         b[static_cast<size_t>(j - 1)].ch
+                                     ? 0
+                                     : 2);
+                if (dp[static_cast<size_t>(i)][static_cast<size_t>(j)] == sub) {
+                    // 对齐（相同字或替换）：取离裁切边缘更远的读数
+                    const PChar &ca = a[static_cast<size_t>(i - 1)];
+                    const PChar &cb = b[static_cast<size_t>(j - 1)];
+                    rev.push_back(ca.margin >= cb.margin ? ca : cb);
+                    --i;
+                    --j;
+                    continue;
+                }
+            }
+            if (i > 0 && dp[static_cast<size_t>(i)][static_cast<size_t>(j)] ==
+                             dp[static_cast<size_t>(i - 1)][static_cast<size_t>(j)] + 1) {
+                rev.push_back(a[static_cast<size_t>(i - 1)]);
+                --i;
+                continue;
+            }
+            if (j > 0 && dp[static_cast<size_t>(i)][static_cast<size_t>(j)] ==
+                             dp[static_cast<size_t>(i)][static_cast<size_t>(j - 1)] + 1) {
+                rev.push_back(b[static_cast<size_t>(j - 1)]);
+                --j;
+                continue;
+            }
+            // 兜底（理论上不可达）
+            if (i > 0) {
+                rev.push_back(a[static_cast<size_t>(i - 1)]);
+                --i;
+            } else {
+                rev.push_back(b[static_cast<size_t>(j - 1)]);
+                --j;
+            }
+        }
+        std::reverse(rev.begin(), rev.end());
+        return rev;
+    };
+    const bool dbg = std::getenv("S2E_REC_DEBUG") != nullptr;
+    if (dbg) {
+        std::fprintf(stderr, "[rec] line w=%d h=%d segs=%zu\n", crop.w, crop.h, segs.size());
+        for (size_t i = 0; i < segs.size(); ++i) {
+            std::fprintf(stderr, "  seg%zu[%d..%d]:", i, segs[i].x0, segs[i].x0 + segs[i].w);
+            for (const PChar &c : seg_chars[i])
+                std::fprintf(stderr, " %s@%.0f", c.ch.c_str(), c.x);
+            std::fprintf(stderr, "\n");
+        }
+    }
+    std::vector<PChar> merged;
+    const float slack = std::max(10.0f, 0.6f * static_cast<float>(crop.h));
+    for (size_t i = 0; i < segs.size(); ++i) {
+        const std::vector<PChar> &cur = seg_chars[i];
+        if (i == 0) {
+            merged = cur;
+            continue;
+        }
+        // 两段对同一字的位置估计有 ±0.5 行高抖动，窗口需松弛量，否则重叠字取不全
+        const float ov_lo = static_cast<float>(segs[i].x0) - slack;
+        const float ov_hi = static_cast<float>(segs[i - 1].x0 + segs[i - 1].w) + slack;
+        // merged 尾部属于上一段且在重叠区内的字（x >= ov_lo）
+        size_t pa = merged.size();
+        while (pa > 0 && merged[pa - 1].x >= ov_lo) --pa;
+        // cur 中属于重叠区的字（x <= ov_hi）
+        size_t pb = 0;
+        while (pb < cur.size() && cur[pb].x <= ov_hi) ++pb;
+        const std::vector<PChar> ov_a(merged.begin() + static_cast<ptrdiff_t>(pa), merged.end());
+        const std::vector<PChar> ov_b(cur.begin(), cur.begin() + static_cast<ptrdiff_t>(pb));
+        const std::vector<PChar> m = AlignMerge(ov_a, ov_b);
+        merged.resize(pa);
+        merged.insert(merged.end(), m.begin(), m.end());
+        merged.insert(merged.end(), cur.begin() + static_cast<ptrdiff_t>(pb), cur.end());
+    }
+    std::string out;
+    for (const PChar &c : merged) out += c.ch;
+    return out;
 }
 
 } // namespace
