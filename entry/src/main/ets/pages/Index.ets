@@ -16,6 +16,8 @@ const COLOR_CARD: string = '#FFFFFF';      // 卡片
 const COLOR_TEXT: string = '#1F2329';      // 主文字
 const COLOR_SUB: string = '#7A8290';       // 次文字
 const COLOR_LINE: string = '#E4E7EC';      // 分隔线/描边
+const BP_WIDE: number = 700;               // 双栏断点：≥700vp 开双栏（折叠展开/平板竖屏/PC 宽窗）
+const BP_CONTENT_MAX: number = 1120;       // 超宽屏（平板横屏/三折叠展开/2in1）内容限宽居中
 
 @Entry
 @Component
@@ -107,6 +109,7 @@ struct Index {
           .width('100%')
           .layoutWeight(1)
           .alignItems(VerticalAlign.Top)
+          .constraintSize({ maxWidth: BP_CONTENT_MAX })
         } else {
           Scroll() {
             Column({ space: 14 }) {
@@ -121,12 +124,13 @@ struct Index {
           .layoutWeight(1)
           .width('100%')
         }
-        Text('v1.7.2 · 截图识表 · 免费识别 + 会员买断导出 Excel')
+        Text('v1.7.3 · 截图识表 · 免费识别 + 会员买断导出 Excel')
           .fontSize(11)
           .fontColor('#A9AFB8')
-          .textAlign(TextAlign.Center)
           .width('100%')
+          .textAlign(TextAlign.Center)
           .padding({ top: 8 })
+          .constraintSize({ maxWidth: BP_CONTENT_MAX })
       }
       .width('100%')
       .height('100%')
@@ -134,7 +138,7 @@ struct Index {
       .padding({ left: 16, right: 16, top: 12, bottom: 10 })
       .onAreaChange((_old: Area, now: Area) => {
         const w: number = typeof now.width === 'number' ? now.width : Number(now.width);
-        this.isWide = w > 700;
+        this.isWide = w > BP_WIDE;
       })
 
       if (this.showPaywall) {
@@ -189,6 +193,7 @@ struct Index {
     .width('100%')
     .alignItems(VerticalAlign.Center)
     .padding({ top: 4, bottom: 4 })
+    .constraintSize({ maxWidth: BP_CONTENT_MAX })
   }
 
   /** 小标签 */
@@ -235,7 +240,7 @@ struct Index {
         Image(this.imagePath.startsWith('file://') ? this.imagePath : `file://${this.imagePath}`)
           .objectFit(ImageFit.Contain)
           .width('100%')
-          .constraintSize({ maxHeight: 360 })
+          .constraintSize({ maxHeight: this.isWide ? 420 : 360 })
           .borderRadius(12)
           .backgroundColor('#F7F8FA')
         if (this.imageUris.length > 1) {
