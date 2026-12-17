@@ -18,6 +18,7 @@ const COLOR_SUB: string = '#7A8290';       // 次文字
 const COLOR_LINE: string = '#E4E7EC';      // 分隔线/描边
 const BP_WIDE: number = 700;               // 双栏断点：≥700vp 开双栏（折叠展开/平板竖屏/PC 宽窗）
 const BP_CONTENT_MAX: number = 1120;       // 超宽屏（平板横屏/三折叠展开/2in1）内容限宽居中
+const BP_COMPACT: number = 340;            // 极窄断点：竖折外屏（~260-320vp）；直板手机竖屏 360vp 不触发
 
 @Entry
 @Component
@@ -28,6 +29,7 @@ struct Index {
   @State running: boolean = false;
   @State message: string = '选择一张或多张表格截图开始';
   @State isWide: boolean = false;   // PC（2in1）宽窗双栏布局
+  @State isCompact: boolean = false; // 极窄窗口（竖折外屏）compact 布局
 
   // 会员（一次性买断，非订阅）：仅“导出 Excel”为会员功能
   @State isMember: boolean = false;
@@ -124,7 +126,7 @@ struct Index {
           .layoutWeight(1)
           .width('100%')
         }
-        Text('v1.7.3 · 截图识表 · 免费识别 + 会员买断导出 Excel')
+        Text('v1.7.4 · 截图识表 · 免费识别 + 会员买断导出 Excel')
           .fontSize(11)
           .fontColor('#A9AFB8')
           .width('100%')
@@ -135,10 +137,11 @@ struct Index {
       .width('100%')
       .height('100%')
       .backgroundColor(COLOR_BG)
-      .padding({ left: 16, right: 16, top: 12, bottom: 10 })
+      .padding({ left: this.isCompact ? 10 : 16, right: this.isCompact ? 10 : 16, top: 12, bottom: 10 })
       .onAreaChange((_old: Area, now: Area) => {
         const w: number = typeof now.width === 'number' ? now.width : Number(now.width);
         this.isWide = w > BP_WIDE;
+        this.isCompact = w < BP_COMPACT;
       })
 
       if (this.showPaywall) {
@@ -155,7 +158,7 @@ struct Index {
     Row({ space: 12 }) {
       Column({ space: 3 }) {
         Text('截图识表')
-          .fontSize(26)
+          .fontSize(this.isCompact ? 20 : 26)
           .fontWeight(FontWeight.Bold)
           .fontColor(COLOR_TEXT)
         Text('离线识别表格截图')
@@ -182,10 +185,10 @@ struct Index {
         .padding({ left: 12, right: 12, top: 7, bottom: 7 })
         .borderRadius(18)
       } else {
-        Button(`开通会员 ¥${MembershipService.currentPrice()}`)
-          .fontSize(13)
+        Button(this.isCompact ? `开通 ¥${MembershipService.currentPrice()}` : `开通会员 ¥${MembershipService.currentPrice()}`)
+          .fontSize(this.isCompact ? 12 : 13)
           .fontWeight(FontWeight.Medium)
-          .height(34)
+          .height(this.isCompact ? 30 : 34)
           .backgroundColor('#1F1F1F')
           .onClick(() => this.openPaywall(false))
       }
@@ -215,11 +218,11 @@ struct Index {
         // 空态：点击整卡选图
         Column({ space: 10 }) {
           Text('＋')
-            .fontSize(42)
+            .fontSize(this.isCompact ? 34 : 42)
             .fontWeight(FontWeight.Lighter)
             .fontColor(COLOR_MAIN)
           Text('点击选择表格截图')
-            .fontSize(17)
+            .fontSize(this.isCompact ? 15 : 17)
             .fontWeight(FontWeight.Medium)
             .fontColor(COLOR_TEXT)
           Text('支持拍照 / 截图 / 多选（最多 9 张）')
@@ -230,7 +233,7 @@ struct Index {
             .fontColor(COLOR_SUB)
         }
         .width('100%')
-        .padding({ top: 40, bottom: 40 })
+        .padding({ top: this.isCompact ? 24 : 40, bottom: this.isCompact ? 24 : 40 })
         .justifyContent(FlexAlign.Center)
         .border({ width: 1.5, color: '#C6CDD8', style: BorderStyle.Dashed })
         .borderRadius(16)
@@ -240,7 +243,7 @@ struct Index {
         Image(this.imagePath.startsWith('file://') ? this.imagePath : `file://${this.imagePath}`)
           .objectFit(ImageFit.Contain)
           .width('100%')
-          .constraintSize({ maxHeight: this.isWide ? 420 : 360 })
+          .constraintSize({ maxHeight: this.isCompact ? 220 : (this.isWide ? 420 : 360) })
           .borderRadius(12)
           .backgroundColor('#F7F8FA')
         if (this.imageUris.length > 1) {
@@ -273,12 +276,23 @@ struct Index {
         }
       }
 
-      Row({ space: 8 }) {
-        this.Chip('识别免费', false)
-        this.Chip('Word / PDF 导出免费', false)
-        this.Chip('Excel 导出 · 会员', true)
+      if (this.isCompact) {
+        // 极窄（竖折外屏）：chips 纵排，防横向溢出
+        Column({ space: 6 }) {
+          this.Chip('识别免费', false)
+          this.Chip('Word / PDF 导出免费', false)
+          this.Chip('Excel 导出 · 会员', true)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      } else {
+        Row({ space: 8 }) {
+          this.Chip('识别免费', false)
+          this.Chip('Word / PDF 导出免费', false)
+          this.Chip('Excel 导出 · 会员', true)
+        }
+        .width('100%')
       }
-      .width('100%')
 
       Row({ space: 8 }) {
         if (this.running) {
@@ -294,34 +308,67 @@ struct Index {
       }
       .width('100%')
 
-      Row({ space: 8 }) {
-        Button('拍照')
-          .layoutWeight(1)
-          .height(44)
-          .fontSize(15)
-          .fontColor(COLOR_TEXT)
-          .backgroundColor(Color.White)
-          .border({ width: 1, color: '#D5D9E0' })
-          .onClick(() => this.pickCamera())
-        Button('选图')
-          .layoutWeight(1)
-          .height(44)
-          .fontSize(15)
-          .fontColor(COLOR_TEXT)
-          .backgroundColor(Color.White)
-          .border({ width: 1, color: '#D5D9E0' })
-          .onClick(() => this.pickImage())
+      if (this.isCompact) {
+        // 极窄（竖折外屏）：主按钮独占整行
+        Row({ space: 8 }) {
+          Button('拍照')
+            .layoutWeight(1)
+            .height(42)
+            .fontSize(14)
+            .fontColor(COLOR_TEXT)
+            .backgroundColor(Color.White)
+            .border({ width: 1, color: '#D5D9E0' })
+            .onClick(() => this.pickCamera())
+          Button('选图')
+            .layoutWeight(1)
+            .height(42)
+            .fontSize(14)
+            .fontColor(COLOR_TEXT)
+            .backgroundColor(Color.White)
+            .border({ width: 1, color: '#D5D9E0' })
+            .onClick(() => this.pickImage())
+        }
+        .width('100%')
+
         Button(this.running ? '识别中…' : '开始识别')
-          .layoutWeight(1)
-          .height(44)
-          .fontSize(15)
+          .width('100%')
+          .height(42)
+          .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(Color.White)
           .backgroundColor(this.imagePath !== '' && !this.running ? COLOR_MAIN : COLOR_MAIN_DIM)
           .enabled(this.imagePath !== '' && !this.running)
           .onClick(() => this.runRecognize())
+      } else {
+        Row({ space: 8 }) {
+          Button('拍照')
+            .layoutWeight(1)
+            .height(44)
+            .fontSize(15)
+            .fontColor(COLOR_TEXT)
+            .backgroundColor(Color.White)
+            .border({ width: 1, color: '#D5D9E0' })
+            .onClick(() => this.pickCamera())
+          Button('选图')
+            .layoutWeight(1)
+            .height(44)
+            .fontSize(15)
+            .fontColor(COLOR_TEXT)
+            .backgroundColor(Color.White)
+            .border({ width: 1, color: '#D5D9E0' })
+            .onClick(() => this.pickImage())
+          Button(this.running ? '识别中…' : '开始识别')
+            .layoutWeight(1)
+            .height(44)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+            .backgroundColor(this.imagePath !== '' && !this.running ? COLOR_MAIN : COLOR_MAIN_DIM)
+            .enabled(this.imagePath !== '' && !this.running)
+            .onClick(() => this.runRecognize())
+        }
+        .width('100%')
       }
-      .width('100%')
     }
     .width('100%')
     .padding(16)
@@ -495,7 +542,7 @@ struct Index {
       Column({ space: 14 }) {
         Row({ space: 8 }) {
           Text('开通永久会员')
-            .fontSize(20)
+            .fontSize(this.isCompact ? 18 : 20)
             .fontWeight(FontWeight.Bold)
             .fontColor(COLOR_TEXT)
           this.Chip('一次买断 · 非订阅', true)
@@ -544,7 +591,7 @@ struct Index {
 
           Row({ space: 10 }) {
             Text(`¥${MembershipService.currentPrice()}`)
-              .fontSize(42)
+              .fontSize(this.isCompact ? 34 : 42)
               .fontWeight(FontWeight.Bold)
               .fontColor(Color.White)
             Text('一次性买断')
@@ -635,7 +682,7 @@ struct Index {
       .constraintSize({ maxWidth: 560 })
       .backgroundColor(Color.White)
       .borderRadius(20)
-      .padding({ left: 20, right: 20, top: 18, bottom: 22 })
+      .padding({ left: this.isCompact ? 14 : 20, right: this.isCompact ? 14 : 20, top: this.isCompact ? 14 : 18, bottom: this.isCompact ? 16 : 22 })
       .margin({ bottom: 12 })
     }
     .width('100%')
