@@ -15,8 +15,12 @@ const KEY_TIME: string = 'vip_time';
 export const PRICE_EARLY: number = 18;
 /** 正常价（元） */
 export const PRICE_STD: number = 28;
-/** 早鸟期开关：早鸟优惠结束时改为 false（届时按正常价 ¥28 展示与售卖） */
+/** 早鸟期总开关：彻底下线早鸟活动时改为 false（届时无条件按正常价 ¥28 展示与售卖） */
 export const EARLY_BIRD_ACTIVE: boolean = true;
+/** 早鸟价截止日（含当天有效）：2027-02-28 全天有效，2027-03-01 00:00 起自动按正常价 */
+const EARLY_BIRD_END_MS: number = new Date(2027, 2, 1).getTime();
+/** 早鸟截止日展示文案（与 EARLY_BIRD_END_MS 保持一致） */
+export const EARLY_BIRD_END_TEXT: string = '2027年2月28日';
 /** 商品 ID：须与 AGC 后台配置的一次性（非消耗型）商品 ID 保持一致 */
 export const PRODUCT_EARLY: string = 'snap2excel_vip_early';
 export const PRODUCT_STD: string = 'snap2excel_vip_std';
@@ -56,22 +60,23 @@ interface PurchaseData {
  * - 未开通会员时仅“导出 Excel”受限，识别与 Word / PDF 导出免费。
  */
 export class MembershipService {
+  /** 当前是否处于早鸟期：开关开启且未过截止日（2027-02-28 全天有效） */
   static isEarlyBird(): boolean {
-    return EARLY_BIRD_ACTIVE;
+    return EARLY_BIRD_ACTIVE && Date.now() < EARLY_BIRD_END_MS;
   }
 
   static currentPrice(): number {
-    return EARLY_BIRD_ACTIVE ? PRICE_EARLY : PRICE_STD;
+    return MembershipService.isEarlyBird() ? PRICE_EARLY : PRICE_STD;
   }
 
   static currentProductId(): string {
-    return EARLY_BIRD_ACTIVE ? PRODUCT_EARLY : PRODUCT_STD;
+    return MembershipService.isEarlyBird() ? PRODUCT_EARLY : PRODUCT_STD;
   }
 
   private static buildState(isMember: boolean): MemberState {
     return {
       isMember: isMember,
-      earlyBird: EARLY_BIRD_ACTIVE,
+      earlyBird: MembershipService.isEarlyBird(),
       productId: MembershipService.currentProductId(),
       price: MembershipService.currentPrice(),
       normalPrice: PRICE_STD

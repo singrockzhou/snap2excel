@@ -4,7 +4,7 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OcrService } from '../services/OcrService';
 import { TableResult } from '../viewmodel/TableResult';
-import { MembershipService, MemberState, PurchaseOutcome, PRICE_EARLY, PRICE_STD } from '../services/MembershipService';
+import { MembershipService, MemberState, PurchaseOutcome, PRICE_EARLY, PRICE_STD, EARLY_BIRD_END_TEXT } from '../services/MembershipService';
 
 const TAG: string = 'Snap2Excel';
 // 主题色
@@ -143,7 +143,10 @@ struct Index {
           .fontSize(26)
           .fontWeight(FontWeight.Bold)
           .fontColor(COLOR_TEXT)
-        Text('离线识别表格截图，一键转 Excel / Word / PDF')
+        Text('离线识别表格截图')
+          .fontSize(13)
+          .fontColor(COLOR_SUB)
+        Text('一键转 Excel / Word / PDF')
           .fontSize(13)
           .fontColor(COLOR_SUB)
       }
@@ -539,7 +542,9 @@ struct Index {
           .width('100%')
           .alignItems(VerticalAlign.Bottom)
 
-          Text(this.earlyBird ? '当前处于早鸟优惠期，按早鸟价购买，恢复购买同价' : '早鸟优惠已结束，按正常价售卖')
+          Text(this.earlyBird
+            ? `早鸟优惠截止 ${EARLY_BIRD_END_TEXT}，按早鸟价购买，恢复购买同价`
+            : `早鸟优惠已于 ${EARLY_BIRD_END_TEXT} 结束，按正常价售卖`)
             .fontSize(11)
             .fontColor('#FFFFFF')
             .opacity(0.75)
