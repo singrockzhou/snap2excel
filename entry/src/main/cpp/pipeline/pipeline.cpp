@@ -315,6 +315,38 @@ int FindValleyX(const Image &crop, int lo, int hi, int target) {
 // P8：财报/表格词表纠错（定义见文件后部）
 std::string CorrectLabelText(const std::string &text);
 int LexiconDistance(const std::string &text);
+// P8：数值文本规范化（定义见文件后部）
+bool ParseNumericText(const std::string &in, std::string *canonical, std::string *plain);
+
+// ---- P8.1：小字数值格候选预处理（放大 + 去 ClearType 彩边）----
+// 10px 级别小字的数字（3/8、6/5）易受子像素彩边和 48 高画布采样相位影响：
+// 同一格在不同预处理下误识位置互补，做三候选逐位投票可纠正。
+Image ToGrayImg(const Image &src) {
+    Image out = src;
+    for (size_t i = 0; i + 2 < out.data.size(); i += 3) {
+        const uint8_t b = out.data[i], g = out.data[i + 1], r = out.data[i + 2];
+        const uint8_t lum = static_cast<uint8_t>((r * 29 + g * 150 + b * 77) >> 8);
+        out.data[i] = out.data[i + 1] = out.data[i + 2] = lum;
+    }
+    return out;
+}
+Image ToMax3Img(const Image &src) {
+    Image out = src;
+    for (size_t i = 0; i + 2 < out.data.size(); i += 3) {
+        const uint8_t b = out.data[i], g = out.data[i + 1], r = out.data[i + 2];
+        const uint8_t v = std::max(b, std::max(g, r));
+        out.data[i] = out.data[i + 1] = out.data[i + 2] = v;
+    }
+    return out;
+}
+Image Scale13(const Image &src) {
+    return imgproc::ResizeBilinear(src, static_cast<int>(std::lround(src.w * 1.3)),
+                                   static_cast<int>(std::lround(src.h * 1.3)));
+}
+Image Scale15(const Image &src) {
+    return imgproc::ResizeBilinear(src, static_cast<int>(std::lround(src.w * 1.5)),
+                                   static_cast<int>(std::lround(src.h * 1.5)));
+}
 
 /** 空白规范化（P7）：
  *  - 连续空格折叠为一个、去首尾空格；
@@ -426,25 +458,172 @@ std::string RecLineText(mslite::Model &rec, const Image &crop,
             // 大字单段行（普通表格/文档）：保持原图单次识别
             if (!RecOncePos(rec, seg, charset, &s.chars, &s.content_w, &s.t_len, err)) return "";
         } else if (segs.size() == 1) {
-            // P8：单段行（表格单元格等小字）用两种预处理各识一次——
-            //   A 原图；B 去网格线 + 紧裁墨迹（小字更清晰）。
-            // 选择：词表距离更小者优先（财报标签可被词表纠正的读数更可信），
-            // 距离相同取平均置信度高者；纯数字/英文等无词表项按置信度。
-            std::vector<RecPosChar> c0, c1;
-            int rw0 = 0, t0 = 0, rw1 = 0, t1 = 0;
-            float cf0 = 0, cf1 = 0;
-            if (!RecOncePos(rec, seg, charset, &c0, &rw0, &t0, err, 0, &cf0)) return "";
-            const char *vbe = std::getenv("S2E_REC_VARIANT_B");
-            const int vbm = vbe ? std::atoi(vbe) : 16;
-            const bool ok1 = RecOncePos(rec, seg, charset, &c1, &rw1, &t1, err, vbm, &cf1);
+            // P8.1：小字单段（表格单元格）多候选识别——
+            //   A 原图；若读数是数值型（金额/编号），再跑 3 个"放大/去色边"候选
+            //   （B 灰度去 ClearType 彩边；C 三通道最大值+1.3x；D 原色+1.3x），
+            //   对 9~14 位数字串逐位多数投票（单候选的 3/8、6/5 误识位置互补）。
+            // 非数值文本仍走原 A/B（去线紧裁）双变体词表/置信度选优。
             auto JoinChars = [](const std::vector<RecPosChar> &v) {
                 std::string r;
                 for (const RecPosChar &c : v) r += c.ch;
                 return NormalizeSpaces(r);
             };
+            // 数值串解析：返回小数点位与数字串（要求 ≥4 位纯数字）
+            auto PlainDigits = [](const std::string &txt, std::string *plain, int *ndig) -> bool {
+                std::string can, pl;
+                if (!ParseNumericText(txt, &can, &pl)) return false;
+                int nd = 0;
+                for (const char ch : pl)
+                    if (ch >= '0' && ch <= '9') ++nd;
+                if (nd < 4 || nd > 14) return false;
+                *plain = pl;
+                *ndig = nd;
+                return true;
+            };
+            auto DigitAt = [](const std::string &pl, int idx) {
+                for (const char ch : pl) {
+                    if (ch >= '0' && ch <= '9') {
+                        if (idx == 0) return ch;
+                        --idx;
+                    }
+                }
+                return '0';
+            };
+            std::vector<RecPosChar> c0, c1;
+            int rw0 = 0, t0 = 0, rw1 = 0, t1 = 0;
+            float cf0 = 0, cf1 = 0;
+            if (!RecOncePos(rec, seg, charset, &c0, &rw0, &t0, err, 0, &cf0)) return "";
+            const std::string s0 = JoinChars(c0);
+            std::string p0;
+            int nd0 = 0;
+            if (PlainDigits(s0, &p0, &nd0)) {
+                // 数值候选：C1=灰度，C2=三通道最大值+1.3x，C3=原色+1.5x
+                // （组合由 4 个误识格实测搜索得出：三候选误识位置互补，逐位投票纠错）
+                const Image cand[3] = {ToGrayImg(seg), Scale13(ToMax3Img(seg)), Scale15(seg)};
+                std::string plains[3];
+                bool all_ok = true;
+                for (int k = 0; k < 3 && all_ok; ++k) {
+                    std::vector<RecPosChar> ck;
+                    int rwk = 0, tk = 0;
+                    float cfk = 0;
+                    if (!RecOncePos(rec, cand[k], charset, &ck, &rwk, &tk, err, 0, &cfk)) {
+                        all_ok = false;
+                        break;
+                    }
+                    int ndk = 0;
+                    if (!PlainDigits(JoinChars(ck), &plains[k], &ndk) || ndk != nd0) all_ok = false;
+                }
+                if (all_ok) {
+                    std::string dg;
+                    dg.reserve(static_cast<size_t>(nd0));
+                    for (int i = 0; i < nd0; ++i) {
+                        const char a = DigitAt(plains[0], i), b = DigitAt(plains[1], i),
+                                   c = DigitAt(plains[2], i);
+                        dg += (a == b || a == c) ? a : (b == c ? b : a);
+                    }
+                    // 按原读数格式重建（负号/小数位/千分位）
+                    const bool neg = !p0.empty() && p0[0] == '-';
+                    const size_t dot = p0.find('.');
+                    const int dec_len =
+                        dot == std::string::npos ? 0 : static_cast<int>(p0.size() - dot - 1);
+                    const std::string intd = dg.substr(0, dg.size() - static_cast<size_t>(dec_len));
+                    const std::string dec =
+                        dec_len > 0 ? dg.substr(dg.size() - static_cast<size_t>(dec_len)) : "";
+                    std::string canon = neg ? "-" : "";
+                    for (size_t k = 0; k < intd.size(); ++k) {
+                        if (k > 0 && (intd.size() - k) % 3 == 0) canon += ",";
+                        canon += intd[k];
+                    }
+                    if (!dec.empty()) canon += "." + dec;
+                    // chars 时间步均匀分布（单段无拼接，仅用于字位置/空格兜底）；
+                    // 时间步须落在内容宽内（xin = t*320/T ≤ content_w），否则尾字被
+                    // "超出内容宽" 过滤丢掉（只留前几个字）
+                    s.chars.clear();
+                    const int L = static_cast<int>(canon.size());
+                    const int T = t0 > 0 ? t0 : 1;
+                    const float t_max =
+                        static_cast<float>(rw0) * static_cast<float>(T) /
+                        static_cast<float>(ocr::RecPostprocessor::kRecW);
+                    for (int k = 0; k < L; ++k) {
+                        RecPosChar rc;
+                        rc.ch = std::string(1, canon[static_cast<size_t>(k)]);
+                        rc.t = (static_cast<float>(k) + 0.5f) * t_max / static_cast<float>(L);
+                        s.chars.push_back(std::move(rc));
+                    }
+                    s.content_w = rw0;
+                    s.t_len = T;
+                    continue;
+                }
+            }
+            // P8.1：疑似日期（"2026年6月30日"类）——小字日期在各候选下读数差异大
+            // （"年"→数字/午、月→F、日号误认），多候选统一经 CorrectLabelText 规范化
+            // 后投票，取多数一致的规范日期。
+            {
+                auto DateLike = [](const std::string &t) {
+                    if (t.find("日") == std::string::npos && t.find("曰") == std::string::npos &&
+                        t.find("年") == std::string::npos)
+                        return false;
+                    int d = 0;
+                    for (const unsigned char c : t)
+                        if (c >= '0' && c <= '9') ++d;
+                    return d >= 6;
+                };
+                if (DateLike(s0)) {
+                    const Image dcan[3] = {ToGrayImg(seg), Scale15(ToGrayImg(seg)), Scale15(seg)};
+                    std::string dates[3];
+                    int nvalid = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        std::vector<RecPosChar> ck;
+                        int rwk = 0, tk = 0;
+                        float cfk = 0;
+                        if (!RecOncePos(rec, dcan[k], charset, &ck, &rwk, &tk, err, 0, &cfk))
+                            continue;
+                        const std::string norm = CorrectLabelText(JoinChars(ck));
+                        if (norm.find("年") != std::string::npos &&
+                            norm.find("月") != std::string::npos &&
+                            (norm.find("日") != std::string::npos ||
+                             norm.find("曰") != std::string::npos)) {
+                            dates[k] = norm;
+                            ++nvalid;
+                        }
+                    }
+                    if (nvalid > 0) {
+                        std::string pick;
+                        if (!dates[0].empty() && dates[0] == dates[1]) pick = dates[0];
+                        else if (!dates[0].empty() && dates[0] == dates[2]) pick = dates[0];
+                        else if (!dates[1].empty() && dates[1] == dates[2]) pick = dates[1];
+                        else {
+                            for (int k = 0; k < 3; ++k)
+                                if (!dates[k].empty()) {
+                                    pick = dates[k];
+                                    break;
+                                }
+                        }
+                        s.chars.clear();
+                        const int L = static_cast<int>(pick.size());
+                        const int T = t0 > 0 ? t0 : 1;
+                        const float t_max =
+                            static_cast<float>(rw0) * static_cast<float>(T) /
+                            static_cast<float>(ocr::RecPostprocessor::kRecW);
+                        for (int k = 0; k < L; ++k) {
+                            RecPosChar rc;
+                            rc.ch = pick.substr(static_cast<size_t>(k), 1);
+                            rc.t = (static_cast<float>(k) + 0.5f) * t_max / static_cast<float>(L);
+                            s.chars.push_back(std::move(rc));
+                        }
+                        s.content_w = rw0;
+                        s.t_len = T;
+                        continue;
+                    }
+                }
+            }
+            // 非数值文本 / 候选投票不可用：原 A/B 双变体选优
+            const char *vbe = std::getenv("S2E_REC_VARIANT_B");
+            const int vbm = vbe ? std::atoi(vbe) : 16;
+            const bool ok1 = RecOncePos(rec, seg, charset, &c1, &rw1, &t1, err, vbm, &cf1);
             bool take1 = false;
             if (ok1) {
-                const std::string s0 = JoinChars(c0), s1 = JoinChars(c1);
+                const std::string s1 = JoinChars(c1);
                 const int d0 = LexiconDistance(s0), d1 = LexiconDistance(s1);
                 if (d0 >= 1000 && d1 >= 1000) {
                     // 非词表文本：数字/英文优先紧裁变体 B（小字数字更稳）；
@@ -819,8 +998,60 @@ bool IsSubsequence(const std::vector<std::string> &sub, const std::vector<std::s
     return i == sub.size();
 }
 
+// 日期规范化（P8.1）：小字日期常被读成 "202646月30日"（"年"被读成数字、
+// 月份前多出数字）→ 按「20xx 年 M 月 D 日」结构重建。
+bool NormalizeCnDate(const std::string &in, std::string *out) {
+    const std::string &s = in;
+    size_t ypos = std::string::npos;
+    for (size_t i = 0; i + 4 <= s.size(); ++i) {
+        if (s[i] == '2' && s[i + 1] == '0' && s[i + 2] >= '0' && s[i + 2] <= '9' &&
+            s[i + 3] >= '0' && s[i + 3] <= '9') {
+            ypos = i;
+            break;
+        }
+    }
+    if (ypos == std::string::npos) return false;
+    const std::string year = s.substr(ypos, 4);
+    const size_t mpos = s.rfind("月");
+    if (mpos == std::string::npos || mpos <= ypos + 4) return false;
+    const size_t ri = s.rfind("日");
+    const size_t ri2 = s.rfind("曰");
+    size_t dend = std::string::npos;
+    if (ri != std::string::npos) dend = ri;
+    if (ri2 != std::string::npos && (dend == std::string::npos || ri2 > dend)) dend = ri2;
+    if (dend == std::string::npos || dend <= mpos + 3) return false;
+    // 月前数字串
+    std::string mdig;
+    for (size_t i = ypos + 4; i < mpos; ++i)
+        if (s[i] >= '0' && s[i] <= '9') mdig += s[i];
+    if (mdig.empty()) return false;
+    int month = -1;
+    if (mdig.size() >= 2) {
+        const int two = std::atoi(mdig.substr(mdig.size() - 2).c_str());
+        if (two >= 1 && two <= 12) month = two;
+    }
+    if (month < 0) {
+        const int one = mdig.back() - '0';
+        if (one >= 1 && one <= 9) month = one;
+    }
+    if (month < 0) return false;
+    // 日后/月后的日数字
+    std::string ddig;
+    for (size_t i = mpos + 3; i < dend; ++i)
+        if (s[i] >= '0' && s[i] <= '9') ddig += s[i];
+    if (ddig.empty() || ddig.size() > 2) return false;
+    const int day = std::atoi(ddig.c_str());
+    if (day < 1 || day > 31) return false;
+    *out = year + "年" + std::to_string(month) + "月" + std::to_string(day) + "日";
+    return true;
+}
+
 std::string CorrectLabelText(const std::string &text) {
     std::string pre = text;
+    {
+        std::string nd;
+        if (NormalizeCnDate(pre, &nd)) pre = nd;
+    }
     // 日期末字纠正：2026年6月30月 → 2026年6月30日（两处"月"）
     if (pre.size() >= 3 && pre.compare(pre.size() - 3, 3, "月") == 0 && pre.find("年") != std::string::npos) {
         const size_t last = pre.rfind("月");
@@ -887,7 +1118,7 @@ std::string CorrectLabelText(const std::string &text) {
     }
     const int limit = L <= 2 ? 1 : (L <= 4 ? 2 : (L <= 9 ? 3 : 4));
     const char *pick = nullptr;
-    if (best && best_d == 0) return pre; // 已精确命中（含前缀/日期纠正）
+    if (best && best_d == 0) return t; // 已精确命中：返回全角化归一后的原文
     if (best && best_d <= limit && second_d > best_d) pick = best;
     else if (sub_best) pick = sub_best;
     if (!pick) return pre;
@@ -1294,6 +1525,72 @@ void PostProcessTable(PipelineResult *res, const Image &img) {
     if (!res->is_doc) CaptureTableVisual(img, res);
 }
 
+// ---- P8.1：det 高框拆行 ----
+// det 偶发把上下相邻两行小字并成一个"高框"（如资产负债表右上角
+// "会企01表/单位：元" 33px 高框 = 普通行高 2 倍，rec 整框只能读成一个字符）。
+// 对高度 ≥1.7×行高中位数的框，按框内水平投影的空白带拆成多行子框
+// （子框上下边贴墨迹），再逐行识别，恢复正常行结构。
+void SplitTallBoxes(const Image &img, std::vector<ocr::DetBox> *boxes) {
+    if (!boxes || boxes->empty()) return;
+    std::vector<int> hs;
+    hs.reserve(boxes->size());
+    for (const auto &b : *boxes) hs.push_back(b.h);
+    std::sort(hs.begin(), hs.end());
+    const int med = hs[hs.size() / 2];
+    if (med <= 0) return;
+    const int tall_min = std::max(24, static_cast<int>(med * 1.7f));
+    std::vector<ocr::DetBox> out;
+    out.reserve(boxes->size() + 4);
+    for (const auto &b : *boxes) {
+        // 过窄的框（如截图左侧行号栏 1/2 叠框，宽 <4% 图宽）不拆
+        if (b.h < tall_min || b.h > 4 * med || b.w <= 0 || b.w * 25 < img.w) {
+            out.push_back(b);
+            continue;
+        }
+        const int x0 = std::max(0, b.x), x1 = std::min(img.w, b.x + b.w);
+        const int y0 = std::max(0, b.y), y1 = std::min(img.h, b.y + b.h);
+        if (x1 <= x0 || y1 <= y0) {
+            out.push_back(b);
+            continue;
+        }
+        std::vector<int> rowdark(static_cast<size_t>(y1 - y0), 0);
+        for (int y = y0; y < y1; ++y) {
+            int d = 0;
+            for (int x = x0; x < x1; ++x) {
+                const uint8_t *p = img.data.data() + (static_cast<size_t>(y) * img.w + x) * 3;
+                const int lum = (p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8;
+                if (lum < 150) ++d;
+            }
+            rowdark[static_cast<size_t>(y - y0)] = d;
+        }
+        std::vector<std::pair<int, int>> segs; // [a,b) 相对 y0
+        int st = -1;
+        for (int i = 0; i <= y1 - y0; ++i) {
+            const bool ink = i < y1 - y0 && rowdark[static_cast<size_t>(i)] > 0;
+            if (ink && st < 0) st = i;
+            if (!ink && st >= 0) {
+                segs.push_back({st, i});
+                st = -1;
+            }
+        }
+        std::vector<std::pair<int, int>> keep;
+        const int min_seg = std::max(4, b.h / 5);
+        for (const auto &sg : segs)
+            if (sg.second - sg.first >= min_seg) keep.push_back(sg);
+        if (keep.size() < 2) {
+            out.push_back(b);
+            continue;
+        }
+        for (const auto &sg : keep) {
+            ocr::DetBox nb = b;
+            nb.y = std::max(0, y0 + sg.first - 1);
+            nb.h = std::min(img.h, y0 + sg.second + 1) - nb.y;
+            out.push_back(nb);
+        }
+    }
+    *boxes = std::move(out);
+}
+
 } // namespace
 
 bool TablePipeline::Init(const std::string &modelDir, int thread_num) {
@@ -1483,6 +1780,8 @@ PipelineResult TablePipeline::Recognize(const std::string &image_path) {
     }
     std::fprintf(stderr, "[trace] det post ok, %zu boxes%s\n", det_boxes.size(),
                  use_tiles ? " (tiled)" : "");
+    // P8.1：上下相邻两行小字被 det 并成的高框 → 按水平投影拆回多行
+    SplitTallBoxes(img, &det_boxes);
     res.detMs =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_det).count();
     res.n_boxes = static_cast<int>(det_boxes.size());
