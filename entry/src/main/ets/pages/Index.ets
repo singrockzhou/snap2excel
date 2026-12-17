@@ -4,27 +4,45 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OcrService } from '../services/OcrService';
 import { TableResult } from '../viewmodel/TableResult';
+import { MembershipService, MemberState, PurchaseOutcome, PRICE_EARLY, PRICE_STD } from '../services/MembershipService';
 
 const TAG: string = 'Snap2Excel';
 
 @Entry
 @Component
 struct Index {
-  @State imageUris: string[] = [];  // 多选（清单7：>1 张可导出合并 PDF）
+  @State imageUris: string[] = [];  // 多选（>1 张可导出合并 PDF，免费）
   @State imagePath: string = '';    // 预览与单图导出用（第一张）
   @State result: TableResult | null = null;
   @State running: boolean = false;
   @State message: string = '选择一张或多张表格截图开始';
-  @State isWide: boolean = false;   // PC 宽窗双栏布局（清单5）
+  @State isWide: boolean = false;   // PC 宽窗双栏布局
+
+  // 会员（一次性买断，非订阅）：仅“导出 Excel”为会员功能
+  @State isMember: boolean = false;
+  @State earlyBird: boolean = MembershipService.isEarlyBird();
+  @State showPaywall: boolean = false;
+  @State purchasing: boolean = false;
+  @State payNotice: string = '';
+  @State payError: boolean = false;
+  @State payReason: string = '';
+  // 从“导出 Excel”触发的付费墙：购买成功后自动继续导出（非渲染状态）
+  private pendingXlsx: boolean = false;
 
   private picker = new photoAccessHelper.PhotoViewPicker();
 
   aboutToAppear(): void {
-    // 清单9：清理上次运行遗留在 cacheDir 的导出临时文件
+    // 清理上次运行遗留在 cacheDir 的导出临时文件
     this.cleanExportTmp();
+    // 读取本地会员状态
+    const ctx = getContext(this) as common.UIAbilityContext;
+    MembershipService.load(ctx).then((st: MemberState) => {
+      this.isMember = st.isMember;
+      this.earlyBird = st.earlyBird;
+    });
   }
 
-  /** 删除 cacheDir 下的导出临时文件（清单9）。name 缺省清理全部产物。 */
+  /** 删除 cacheDir 下的导出临时文件。name 缺省清理全部产物。 */
   private cleanExportTmp(name?: string): void {
     const ctx = getContext(this) as common.UIAbilityContext;
     const names: string[] = name !== undefined ? [name]
@@ -39,61 +57,97 @@ struct Index {
   }
 
   build() {
-    Column() {
-      if (this.isWide) {
-        // PC（2in1）宽窗双栏（清单5）：左操作流、右结果与导出
-        Row({ space: 24 }) {
+    Stack() {
+      Column() {
+        if (this.isWide) {
+          // PC（2in1）宽窗双栏：左操作流、右结果与导出
+          Row({ space: 24 }) {
+            Column({ space: 12 }) {
+              this.LeftPanel()
+            }
+            .layoutWeight(1)
+            .height('100%')
+            .alignItems(HorizontalAlign.Start)
+
+            Column({ space: 12 }) {
+              this.RightPanel()
+            }
+            .layoutWeight(1)
+            .height('100%')
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .height('100%')
+          .alignItems(VerticalAlign.Top)
+        } else {
           Column({ space: 12 }) {
             this.LeftPanel()
-          }
-          .layoutWeight(1)
-          .height('100%')
-          .alignItems(HorizontalAlign.Start)
-
-          Column({ space: 12 }) {
             this.RightPanel()
           }
-          .layoutWeight(1)
+          .constraintSize({ maxWidth: 760 })
+          .width('100%')
           .height('100%')
-          .alignItems(HorizontalAlign.Start)
         }
-        .width('100%')
-        .height('100%')
-        .alignItems(VerticalAlign.Top)
-      } else {
-        Column({ space: 12 }) {
-          this.LeftPanel()
-          this.RightPanel()
-        }
-        .constraintSize({ maxWidth: 760 })
-        .width('100%')
-        .height('100%')
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor('#FAFAFA')
+      .alignItems(HorizontalAlign.Center)
+      .padding(16)
+      .onAreaChange((_old: Area, now: Area) => {
+        const w: number = typeof now.width === 'number' ? now.width : Number(now.width);
+        this.isWide = w > 700;
+      })
+
+      if (this.showPaywall) {
+        this.PaywallOverlay()
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#FAFAFA')
-    .alignItems(HorizontalAlign.Center)
-    .padding(16)
-    .onAreaChange((_old: Area, now: Area) => {
-      const w: number = typeof now.width === 'number' ? now.width : Number(now.width);
-      this.isWide = w > 700;
-    })
   }
 
   @Builder
   LeftPanel() {
-    Text('Snap2Excel')
-      .fontSize(24)
-      .fontWeight(FontWeight.Bold)
-    Text(this.imageUris.length > 1
-      ? '离线表格识别 · 转Excel / Word / PDF（已选 2 张以上可合并导出 PDF）'
-      : '离线表格识别 · 转Excel / Word / PDF')
-      .fontSize(13)
-      .fontColor('#888888')
-    Text('v0.6.6 · P8.1 高框拆分+数值放大投票')
-      .fontSize(11)
-      .fontColor('#AAAAAA')
+    Row() {
+      Column({ space: 2 }) {
+        Text('Snap2Excel')
+          .fontSize(24)
+          .fontWeight(FontWeight.Bold)
+        Text(this.imageUris.length > 1
+          ? '离线表格识别 · 识别与 Word / PDF 导出免费（多图可合并 PDF）'
+          : '离线表格识别 · 识别与 Word / PDF 导出免费')
+          .fontSize(13)
+          .fontColor('#888888')
+        Text(this.isMember
+          ? '已买断 · Excel（.xlsx）导出已解锁'
+          : 'Excel（.xlsx）导出为永久会员功能（一次买断）')
+          .fontSize(12)
+          .fontColor(this.isMember ? '#2E7D32' : '#B8860B')
+        Text('v0.7.0 · 免费识别 + 会员买断导出 Excel')
+          .fontSize(11)
+          .fontColor('#AAAAAA')
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      if (this.isMember) {
+        Text('永久会员')
+          .fontSize(12)
+          .fontColor('#8A6D1D')
+          .backgroundColor('#FFF4CC')
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .borderRadius(14)
+      } else {
+        Button(`开通会员 ¥${MembershipService.currentPrice()}`)
+          .fontSize(13)
+          .height(34)
+          .backgroundColor('#1F1F1F')
+          .onClick(() => this.openPaywall(false))
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
 
     // 图片预览区
     Column() {
@@ -130,18 +184,6 @@ struct Index {
     }
     .width('100%')
 
-    Button(this.running ? '自测中…' : '内置测试图识别（真机自测）')
-      .width('100%')
-      .backgroundColor('#4A90D9')
-      .enabled(!this.running)
-      .onClick(() => this.runBuiltinTest())
-
-    Button(this.running ? '自测中…' : '内置文档自测（P6 文档模式）')
-      .width('100%')
-      .backgroundColor('#5AA86B')
-      .enabled(!this.running)
-      .onClick(() => this.runBuiltinDocTest())
-
     Text(this.message)
       .fontSize(13)
       .fontColor('#666666')
@@ -151,7 +193,7 @@ struct Index {
   RightPanel() {
     if (this.result !== null) {
       if (this.result.isDoc === true) {
-        // 文档模式（P6）：段落预览——标题居中加粗、节标题加粗、列表缩进、正文平铺
+        // 文档模式：段落预览——标题居中加粗、节标题加粗、列表缩进、正文平铺
         Scroll() {
           Column({ space: 8 }) {
             ForEach(this.result.paragraphs ?? [], (para: string, idx: number) => {
@@ -198,11 +240,14 @@ struct Index {
         .backgroundColor(Color.White)
       }
 
+      // 导出 Excel：会员功能（未开通点击弹付费墙）
+      Button(this.isMember ? '导出 Excel（.xlsx）' : '导出 Excel（.xlsx）· 会员')
+        .width('100%')
+        .backgroundColor(this.isMember ? '#3CAF3C' : '#8FAF8F')
+        .onClick(() => this.onTapXlsx())
+
+      // 导出 Word / PDF：免费
       Row({ space: 8 }) {
-        Button('导出 XLSX')
-          .layoutWeight(1)
-          .backgroundColor('#3CAF3C')
-          .onClick(() => this.exportAs('xlsx', 'XLSX 表格'))
         Button('导出 Word')
           .layoutWeight(1)
           .backgroundColor('#4A90D9')
@@ -221,7 +266,169 @@ struct Index {
           .enabled(!this.running)
           .onClick(() => this.exportMulti())
       }
+
+      if (!this.isMember) {
+        Text('提示：识别、Word 与 PDF 导出免费；导出 Excel 需开通永久会员（一次买断，非订阅）')
+          .fontSize(11)
+          .fontColor('#999999')
+          .width('100%')
+      }
     }
+  }
+
+  /** 付费墙（一次性买断会员：早鸟价 ¥18 / 正常价 ¥28） */
+  @Builder
+  PaywallOverlay() {
+    Column() {
+      Blank()
+        .width('100%')
+        .layoutWeight(1)
+        .onClick(() => {
+          if (!this.purchasing) {
+            this.closePaywall();
+          }
+        })
+
+      Column({ space: 14 }) {
+        Row() {
+          Text('开通永久会员')
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+          Blank()
+          Text('关闭')
+            .fontSize(14)
+            .fontColor('#888888')
+            .padding(4)
+            .onClick(() => {
+              if (!this.purchasing) {
+                this.closePaywall();
+              }
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Text('一次买断 · 永久有效 · 非订阅，不会自动续费')
+          .fontSize(13)
+          .fontColor('#666666')
+          .width('100%')
+
+        if (this.payReason !== '') {
+          Text(this.payReason)
+            .fontSize(12)
+            .fontColor('#B8860B')
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor('#FFF8E1')
+            .borderRadius(8)
+        }
+
+        // 价格区：同时展示早鸟价 ¥18 与正常价 ¥28，主价按当前档位
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Text(this.earlyBird ? '早鸟价' : '正常价')
+              .fontSize(12)
+              .fontColor('#FFFFFF')
+              .backgroundColor(this.earlyBird ? '#D9534F' : '#1F1F1F')
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(4)
+            Text(`¥${MembershipService.currentPrice()}`)
+              .fontSize(36)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#D9534F')
+            Text('一次性买断')
+              .fontSize(13)
+              .fontColor('#888888')
+          }
+          .alignItems(VerticalAlign.Bottom)
+
+          if (this.earlyBird) {
+            Row({ space: 8 }) {
+              Text(`正常价 ¥${PRICE_STD}`)
+                .fontSize(13)
+                .fontColor('#999999')
+                .decoration({ type: TextDecorationType.LineThrough, color: '#999999' })
+              Text('当前处于早鸟优惠期，按早鸟价购买')
+                .fontSize(12)
+                .fontColor('#B8860B')
+            }
+          } else {
+            Row({ space: 8 }) {
+              Text(`早鸟价 ¥${PRICE_EARLY}`)
+                .fontSize(13)
+                .fontColor('#999999')
+                .decoration({ type: TextDecorationType.LineThrough, color: '#999999' })
+              Text('早鸟优惠已结束，按正常价售卖')
+                .fontSize(12)
+                .fontColor('#888888')
+            }
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(14)
+        .backgroundColor('#FAFAFA')
+        .borderRadius(12)
+
+        // 权益说明
+        Column({ space: 6 }) {
+          Text('· 解锁 Excel（.xlsx）导出，保留合并单元格与样式')
+            .fontSize(13)
+            .fontColor('#333333')
+          Text('· 图片 / 截图识别、Word 与 PDF（含合并 PDF）导出继续免费')
+            .fontSize(13)
+            .fontColor('#333333')
+          Text('· 一次付费，永久有效，无需续费，不存在自动扣费')
+            .fontSize(13)
+            .fontColor('#333333')
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(12)
+        .backgroundColor('#F5F7FA')
+        .borderRadius(10)
+
+        if (this.payNotice !== '') {
+          Text(this.payNotice)
+            .fontSize(13)
+            .fontColor(this.payError ? '#D9534F' : '#2E7D32')
+            .width('100%')
+        }
+
+        Button(this.purchasing ? '正在拉起支付…' : `立即开通 ¥${MembershipService.currentPrice()}`)
+          .width('100%')
+          .height(46)
+          .fontSize(16)
+          .backgroundColor('#1F1F1F')
+          .enabled(!this.purchasing)
+          .onClick(() => this.onBuy())
+
+        Button(this.purchasing ? '请稍候…' : '恢复购买')
+          .width('100%')
+          .height(40)
+          .fontSize(14)
+          .fontColor('#4A90D9')
+          .backgroundColor(Color.Transparent)
+          .enabled(!this.purchasing)
+          .onClick(() => this.onRestore())
+
+        Text('通过华为应用市场（IAP）完成支付，实际价格以支付页为准；更换设备或重新安装后可点“恢复购买”找回权益。')
+          .fontSize(11)
+          .fontColor('#999999')
+          .width('100%')
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 560 })
+      .backgroundColor(Color.White)
+      .borderRadius(16)
+      .padding({ left: 20, right: 20, top: 18, bottom: 22 })
+      .margin({ bottom: 12 })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('rgba(0, 0, 0, 0.45)')
+    .justifyContent(FlexAlign.End)
+    .alignItems(HorizontalAlign.Center)
   }
 
   /** 文档模式段落字号（与 DOC 类型映射：1标题 2副标题 3节标题 4列表 0正文）。 */
@@ -238,55 +445,97 @@ struct Index {
     return t === 1 || t === 2 ? TextAlign.Center : TextAlign.Start;
   }
 
-  private async runBuiltinTest(): Promise<void> {
-    this.running = true;
-    this.message = '内置测试图识别中…（首次需复制模型+初始化，约几秒）';
-    try {
-      const ctx = getContext(this) as common.UIAbilityContext;
-      const path: string = await OcrService.builtinTestImagePath(ctx);
-      this.imagePath = `file://${path}`;
-      const res: TableResult = await OcrService.recognize(path, ctx);
-      this.result = res;
-      this.message = res.isDoc === true
-        ? `完成：文档模式 ${res.paragraphs?.length ?? 0} 段，耗时 ${res.costMs} ms（引擎：${res.engine}）`
-        : `完成：${res.rowCount} 行 × ${res.colCount} 列，耗时 ${res.costMs} ms（引擎：${res.engine}）`;
-    } catch (err) {
-      // native reject 的是字符串（非 Error 对象），统一转成可读文本
-      const msg: string = typeof err === 'string' ? err
-        : err instanceof Error ? err.message
-        : (err && typeof (err as ESObject).message === 'string') ? (err as ESObject).message as string
-        : String(err);
-      this.message = `自测失败：${msg}`;
-    } finally {
-      this.running = false;
+  /** 打开付费墙（fromXlsx=true 表示由“导出 Excel”触发，购买成功后自动续接导出） */
+  private openPaywall(fromXlsx: boolean): void {
+    this.pendingXlsx = fromXlsx;
+    this.payNotice = '';
+    this.payError = false;
+    this.purchasing = false;
+    this.payReason = fromXlsx ? '导出 Excel（.xlsx）为会员功能，开通后立即解锁并继续导出' : '';
+    this.showPaywall = true;
+  }
+
+  private closePaywall(): void {
+    this.showPaywall = false;
+    this.purchasing = false;
+    this.payNotice = '';
+    this.pendingXlsx = false;
+  }
+
+  /** 点击“导出 Excel”：会员直接导出，非会员弹付费墙 */
+  private onTapXlsx(): void {
+    if (this.imagePath === '' || this.running) return;
+    if (this.isMember) {
+      this.exportAs('xlsx', 'Excel 表格');
+      return;
+    }
+    this.message = '导出 Excel 为会员功能，开通永久会员后即可导出';
+    this.openPaywall(true);
+  }
+
+  /** 购买永久会员 */
+  private onBuy(): void {
+    if (this.purchasing) return;
+    this.purchasing = true;
+    this.payNotice = '正在拉起华为应用市场支付…';
+    this.payError = false;
+    const ctx = getContext(this) as common.UIAbilityContext;
+    MembershipService.purchase(ctx, MembershipService.currentProductId())
+      .then((out: PurchaseOutcome) => {
+        this.purchasing = false;
+        if (out.ok) {
+          this.applyMember(out.message);
+        } else {
+          this.payNotice = out.message;
+          this.payError = true;
+        }
+      })
+      .catch((err: Error) => {
+        this.purchasing = false;
+        this.payNotice = `支付失败：${err.message}`;
+        this.payError = true;
+      });
+  }
+
+  /** 恢复购买 */
+  private onRestore(): void {
+    if (this.purchasing) return;
+    this.purchasing = true;
+    this.payNotice = '正在查询已购买的会员记录…';
+    this.payError = false;
+    const ctx = getContext(this) as common.UIAbilityContext;
+    MembershipService.restore(ctx)
+      .then((out: PurchaseOutcome) => {
+        this.purchasing = false;
+        if (out.ok) {
+          this.applyMember(out.message);
+        } else {
+          this.payNotice = out.message;
+          this.payError = true;
+        }
+      })
+      .catch((err: Error) => {
+        this.purchasing = false;
+        this.payNotice = `恢复购买失败：${err.message}`;
+        this.payError = true;
+      });
+  }
+
+  /** 会员权益生效：更新状态、关闭付费墙；若由导出 Excel 触发则自动继续导出 */
+  private applyMember(msg: string): void {
+    this.isMember = true;
+    this.showPaywall = false;
+    this.payNotice = '';
+    this.purchasing = false;
+    const continueXlsx: boolean = this.pendingXlsx;
+    this.pendingXlsx = false;
+    this.message = `${msg} ✓`;
+    if (continueXlsx && this.imagePath !== '') {
+      this.exportAs('xlsx', 'Excel 表格');
     }
   }
 
-  /** 文档模式真机自测（P6）：内置非表格样张（人力资源规划书）验证分流+段落层级。 */
-  private async runBuiltinDocTest(): Promise<void> {
-    this.running = true;
-    this.message = '内置文档样张识别中…';
-    try {
-      const ctx = getContext(this) as common.UIAbilityContext;
-      const path: string = await OcrService.builtinDocTestImagePath(ctx);
-      this.imagePath = `file://${path}`;
-      const res: TableResult = await OcrService.recognize(path, ctx);
-      this.result = res;
-      this.message = res.isDoc === true
-        ? `完成：文档模式 ${res.paragraphs?.length ?? 0} 段，耗时 ${res.costMs} ms（引擎：${res.engine}）`
-        : `完成：${res.rowCount} 行 × ${res.colCount} 列，耗时 ${res.costMs} ms（引擎：${res.engine}）`;
-    } catch (err) {
-      const msg: string = typeof err === 'string' ? err
-        : err instanceof Error ? err.message
-        : (err && typeof (err as ESObject).message === 'string') ? (err as ESObject).message as string
-        : String(err);
-      this.message = `文档自测失败：${msg}`;
-    } finally {
-      this.running = false;
-    }
-  }
-
-  /** 多选图片（清单7）：maxSelectNumber=9；>1 张时可逐张识别并导出合并 PDF。 */
+  /** 多选图片：maxSelectNumber=9；>1 张时可逐张识别并导出合并 PDF。 */
   private pickImage(): void {
     const opts = new photoAccessHelper.PhotoSelectOptions();
     opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
@@ -347,7 +596,7 @@ struct Index {
     step();
   }
 
-  /** native 生成文件后弹出系统"保存文档"面板另存（P5 流程）。 */
+  /** native 生成文件后弹出系统"保存文档"面板另存。 */
   private saveViaPicker(tmpPath: string, format: string, label: string): Promise<void> {
     const docPicker = new picker.DocumentViewPicker();
     const opts = new picker.DocumentSaveOptions();
@@ -355,7 +604,7 @@ struct Index {
     return docPicker.save(opts).then((uris: string[]) => {
       const tmpName: string = tmpPath.substring(tmpPath.lastIndexOf('/') + 1);
       if (!uris || uris.length === 0) {
-        // 清单9：取消保存 → 删除临时文件，不留垃圾
+        // 取消保存 → 删除临时文件，不留垃圾
         this.cleanExportTmp(tmpName);
         this.message = `${label} 已取消保存，临时文件已清理`;
         return;
@@ -363,16 +612,22 @@ struct Index {
       const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       fileIo.copyFileSync(tmpPath, file.fd);
       fileIo.closeSync(file.fd);
-      // 保存成功同样清理临时文件（清单9）
+      // 保存成功同样清理临时文件
       this.cleanExportTmp(tmpName);
       this.message = `${label} 已保存成功 ✓`;
       hilog.info(0x0000, TAG, 'export saved: %{public}s', uris[0]);
     });
   }
 
-  /** 导出单图（P5）：结果命中 native 缓存即时生成，未命中约 1~2 秒。 */
+  /** 导出单图：结果命中 native 缓存即时生成，未命中约 1~2 秒。 */
   private exportAs(format: string, label: string): void {
     if (this.imagePath === '' || this.running) return;
+    // 付费校验：导出 Excel 仅限会员（未开通时弹付费墙）
+    if (format === 'xlsx' && !this.isMember) {
+      this.message = '导出 Excel 为会员功能，开通永久会员后即可导出';
+      this.openPaywall(true);
+      return;
+    }
     this.running = true;
     this.message = `正在生成 ${label}…`;
     const ctx = getContext(this) as common.UIAbilityContext;
@@ -394,7 +649,7 @@ struct Index {
       });
   }
 
-  /** 多图合并导出为一个 PDF（清单7）：每张图一页。 */
+  /** 多图合并导出为一个 PDF：每张图一页（免费）。 */
   private exportMulti(): void {
     if (this.imageUris.length < 2 || this.running) return;
     this.running = true;
