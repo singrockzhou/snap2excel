@@ -59,7 +59,7 @@ ArkTS (ArkUI) ──NAPI──> C++ 识别流水线 (NDK, arm64-v8a)
 | P1 · POC ✅ | ONNX 端到端 18/18 命中；MindIR 转换成功；MindSpore Lite 运行时推理数值对齐（详见 tools/p1/README.md） |
 | P2 ✅ | SLANet_plus 单步拆分转 MindIR（Loop 阻断已解决）；端到端流水线 20/20 单元格与标准答案一致（详见 tools/p2/README.md）；RT-DETR 替代仍待定 |
 | P3 ✅ | validate_mindir_p2.py 移植成 C++（mslite_runner + validate_p2，13 次运行全部 PASS，数值与 Python 逐位一致，全流程 131ms；详见 tools/p3/README.md）——此即鸿蒙 NDK 推理接入蓝本 |
-| P4 ✅ | C++ 流水线接入鸿蒙 NDK：det/cls/rec + 表格全流水线纯 C++（无 OpenCV）写入 entry/src/main/cpp/pipeline/，NAPI/ArkTS/CMake 全部接通，模型随包内置；主机验证 e2e GT 20/20（det 6.4e-5 / encoder 5.3e-5 / bbox 3.0e-5，连续 5 次 PASS，详见 tools/p4/README.md）——待 DevEco 真机跑通 |
+| P4 ✅ | C++ 流水线接入鸿蒙 NDK：det/cls/rec + 表格全流水线纯 C++（无 OpenCV）写入 entry/src/main/cpp/pipeline/，NAPI/ArkTS/CMake 全部接通，模型随包内置；主机验证 e2e GT 20/20（det 6.4e-5 / encoder 5.3e-5 / bbox 3.0e-5，连续 5 次 PASS，详见 tools/p4/README.md）；真机验证 ✅（HarmonyOS 7.0 / MLN-AL00：5 行 × 4 列全对，955~1060 ms，含图标设计；关键坑：MSContext 每模型独占 + 设备引擎 2.7.0 版本告警，详见 tools/p4/README.md） |
 | P5 | DevEco 真机运行 + 性能基线（NPU 加速另测）；xlsx 导出（libxlsxwriter）+ 系统分享；ModelManager 按需下载落地；rec 多宽度分档、图像清理、多图批量 |
 
 ## 协议与致谢

@@ -132,51 +132,39 @@ bool LoadRuntime(const char *dll_path) {
     return true;
 }
 
-#else // MSLITE_STATIC_BIND：OHOS NDK 直接绑定（CMake 链接 libmindspore_lite_ndk.so）
-
-extern "C" {
-MSContextHandle MSContextCreate();
-void MSContextDestroy(MSContextHandle *context);
-void MSContextSetThreadNum(MSContextHandle context, int32_t thread_num);
-MSDeviceInfoHandle MSDeviceInfoCreate(MSDeviceType device_type);
-void MSDeviceInfoDestroy(MSDeviceInfoHandle *device_info);
-void MSContextAddDeviceInfo(MSContextHandle context, MSDeviceInfoHandle device_info);
-MSModelHandle MSModelCreate();
-void MSModelDestroy(MSModelHandle *model);
-MSStatus MSModelBuildFromFile(MSModelHandle model, const char *model_path, MSModelType model_type,
-                              const MSContextHandle model_context);
-MSTensorHandleArray MSModelGetInputs(const MSModelHandle model);
-MSTensorHandleArray MSModelGetOutputs(const MSModelHandle model);
-const char *MSTensorGetName(const MSTensorHandle tensor);
-const int64_t *MSTensorGetShape(const MSTensorHandle tensor, size_t *shape_num);
-int64_t MSTensorGetElementNum(const MSTensorHandle tensor);
-MSDataType MSTensorGetDataType(const MSTensorHandle tensor);
-void MSTensorSetData(MSTensorHandle tensor, void *data);
-const void *MSTensorGetData(const MSTensorHandle tensor);
-MSStatus MSModelPredict(MSModelHandle model, const MSTensorHandleArray inputs, MSTensorHandleArray *outputs,
-                        const MSKernelCallBackC before, const MSKernelCallBackC after);
-}
+#else // OHOS NDK：官方 OH_AI_* C API（CMake 已链接 libmindspore_lite_ndk.so）
+//
+// ⚠ 鸿蒙系统库导出的是 OH_AI_ 前缀符号（开源版是 MS_ 前缀），功能一一对应：
+//   OH_AI_ContextCreate   == MSContextCreate
+//   OH_AI_ModelPredict    == MSModelPredict   ...
+// 枚举值也一致：MINDIR=0、DEVICETYPE_CPU=0、NUMBERTYPE_INT32=34、FLOAT32=43。
+// 这里用官方头文件 + 函数指针绑定（布局/ABI 相同，reinterpret_cast 转换函数指针）。
+#include <mindspore/context.h>
+#include <mindspore/data_type.h>
+#include <mindspore/model.h>
+#include <mindspore/status.h>
+#include <mindspore/tensor.h>
 
 bool LoadRuntime(const char *dll_path) {
-    (void)dll_path;
-    g.ContextCreate = &MSContextCreate;
-    g.ContextDestroy = &MSContextDestroy;
-    g.ContextSetThreadNum = &MSContextSetThreadNum;
-    g.DeviceInfoCreate = &MSDeviceInfoCreate;
-    g.DeviceInfoDestroy = &MSDeviceInfoDestroy;
-    g.ContextAddDeviceInfo = &MSContextAddDeviceInfo;
-    g.ModelCreate = &MSModelCreate;
-    g.ModelDestroy = &MSModelDestroy;
-    g.ModelBuildFromFile = &MSModelBuildFromFile;
-    g.ModelGetInputs = &MSModelGetInputs;
-    g.ModelGetOutputs = &MSModelGetOutputs;
-    g.TensorGetName = &MSTensorGetName;
-    g.TensorGetShape = &MSTensorGetShape;
-    g.TensorGetElementNum = &MSTensorGetElementNum;
-    g.TensorGetDataType = &MSTensorGetDataType;
-    g.TensorSetData = &MSTensorSetData;
-    g.TensorGetData = &MSTensorGetData;
-    g.ModelPredict = &MSModelPredict;
+    (void)dll_path; // NDK 符号由链接器解析，无需动态加载
+    g.ContextCreate = reinterpret_cast<FnMSContextCreate>(&OH_AI_ContextCreate);
+    g.ContextDestroy = reinterpret_cast<FnMSContextDestroy>(&OH_AI_ContextDestroy);
+    g.ContextSetThreadNum = reinterpret_cast<FnMSContextSetThreadNum>(&OH_AI_ContextSetThreadNum);
+    g.DeviceInfoCreate = reinterpret_cast<FnMSDeviceInfoCreate>(&OH_AI_DeviceInfoCreate);
+    g.DeviceInfoDestroy = reinterpret_cast<FnMSDeviceInfoDestroy>(&OH_AI_DeviceInfoDestroy);
+    g.ContextAddDeviceInfo = reinterpret_cast<FnMSContextAddDeviceInfo>(&OH_AI_ContextAddDeviceInfo);
+    g.ModelCreate = reinterpret_cast<FnMSModelCreate>(&OH_AI_ModelCreate);
+    g.ModelDestroy = reinterpret_cast<FnMSModelDestroy>(&OH_AI_ModelDestroy);
+    g.ModelBuildFromFile = reinterpret_cast<FnMSModelBuildFromFile>(&OH_AI_ModelBuildFromFile);
+    g.ModelGetInputs = reinterpret_cast<FnMSModelGetInputs>(&OH_AI_ModelGetInputs);
+    g.ModelGetOutputs = reinterpret_cast<FnMSModelGetOutputs>(&OH_AI_ModelGetOutputs);
+    g.TensorGetName = reinterpret_cast<FnMSTensorGetName>(&OH_AI_TensorGetName);
+    g.TensorGetShape = reinterpret_cast<FnMSTensorGetShape>(&OH_AI_TensorGetShape);
+    g.TensorGetElementNum = reinterpret_cast<FnMSTensorGetElementNum>(&OH_AI_TensorGetElementNum);
+    g.TensorGetDataType = reinterpret_cast<FnMSTensorGetDataType>(&OH_AI_TensorGetDataType);
+    g.TensorSetData = reinterpret_cast<FnMSTensorSetData>(&OH_AI_TensorSetData);
+    g.TensorGetData = reinterpret_cast<FnMSTensorGetData>(&OH_AI_TensorGetData);
+    g.ModelPredict = reinterpret_cast<FnMSModelPredict>(&OH_AI_ModelPredict);
     return true;
 }
 

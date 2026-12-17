@@ -60,7 +60,9 @@ private:
     std::vector<std::string> rec_charset_; // 6623 项（ppocr_keys_v1.txt）
     std::vector<std::string> dict_tokens_; // 48 项结构字典
 
-    mslite::MSContextHandle ctx_ = nullptr;
+    // 设备端 2.7 引擎规定 context 归首个 model 独占（"context is owned by other model"），
+    // 因此每个模型必须独立 context；句柄需与模型同生命周期，保存在此（不销毁，随进程回收）。
+    std::vector<mslite::MSContextHandle> ctxs_;
     // Windows 运行时上 Destroy 不安全（P1 坑 7 / P3 实测），与验证程序一致：
     // 模型随进程生命周期持有，不做显式销毁（OHOS 上亦建议随进程回收）。
     mslite::Model det_, cls_, rec_, encoder_, step_;

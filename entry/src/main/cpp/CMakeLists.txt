@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.5.0)
 project(Snap2ExcelHarmony)
 
+# 流水线代码按 C++17 编写（类内 constexpr static 依赖 C++17 的隐式 inline 语义）
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 set(NATIVERENDER_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})
 
 include_directories(
@@ -22,7 +26,6 @@ add_library(entry SHARED
 find_library(hilog-lib hilog_ndk.z)
 find_library(ace-lib ace_ndk.z)
 find_library(napi-lib ace_napi.z)
-find_library(uv-lib libuv.z)
 # MindSpore Lite NDK（HarmonyOS NEXT 系统库，无需额外依赖）
 find_library(mslite-lib mindspore_lite_ndk)
 
@@ -30,7 +33,6 @@ target_link_libraries(entry PUBLIC
     ${hilog-lib}
     ${ace-lib}
     ${napi-lib}
-    ${uv-lib}
     ${mslite-lib}
 )
 

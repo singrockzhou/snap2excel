@@ -1,9 +1,31 @@
-# P4 · C++ 流水线接入鸿蒙 NDK（主机验证完成 ✅，待真机）
+# P4 · C++ 流水线接入鸿蒙 NDK（主机验证 ✅ + 真机验证 ✅）
 
 > 目标：把 P1~P3 验证过的 Python 流水线全部移植成 C++（无 OpenCV 依赖），
 > 写进鸿蒙工程 `entry/src/main/cpp/pipeline/`，NAPI 直通；同一份源码在 Windows
 > 上编译为主机验证程序，与 Python 逐位对齐后再上真机——把"移植正确性"与
-> "平台差异"解耦。完成日期：2026-12-16
+> "平台差异"解耦。完成日期：2026-12-16；真机验证：2026-12-17
+
+## 真机验证结果（HarmonyOS 7.0.0.130，MLN-AL00，arm64）
+
+| 验证项 | 结果 |
+|---|---|
+| 内置测试图自测 | **完成：5 行 × 4 列**（表头+3 数据行+合计，与测试图完全一致） |
+| 全流程耗时 | **955~1060 ms**（5 模型 arm64 CPU 初始化含模型复制，随包内置开箱即用） |
+| 稳定性 | 复测多次 PASS |
+| 桌面图标/打包 | 签名 HAP（hvigor 命令行构建）安装启动正常 |
+
+**真机端专属坑（Windows 主机暴露不出来）：**
+
+1. **MSContext 不能跨模型共享**（最隐蔽）：设备 2.7 引擎规定 context 归第一个
+   Build 的模型独占，第二个模型起全部 `rc=-3 PARAM_INVALID`，hilog 报
+   `"context is owned by other model"`。Windows 2.11 运行时允许共享，故主机验证
+   全绿真机全挂。修复：每模型独立 `CreateContext`（句柄与模型同生命周期，不销毁）。
+2. **设备引擎版本 2.7.0 < 转换器 2.11.0**：加载时 hilog 有版本告警
+   `GenerateModelByVersion# ... is later than the inference engine version`。
+   当前实测 2.11 转的模型在修掉 context 问题后可正常推理，告警可暂时忽略；
+   如后续遇到算子不兼容，用 ≤2.7 的 converter 重转模型。
+3. **设备端报错必须看 hilog**：C API 只返回 rc 码，具体原因在
+   `hdc shell hilog` 的 `MS_LITE` tag 里（错误原文一次说破，比猜测高效得多）。
 
 ## 最终结果（Windows 主机，libmindspore-lite.dll，静态链接 g++）
 
@@ -93,6 +115,7 @@ E:\鸿蒙APP\Snap2Excel-PP\tools\p4\host_validate.exe e2e    # 全流水线 GT 2
 
 ## 下一步（P5）
 
-- [ ] DevEco 真机跑通 e2e（arm64 耗时基线，期望 < 500 ms；NPU 加速另测）
+- [x] DevEco 真机跑通 e2e（arm64 CPU 955~1060 ms；NPU/NNRT 加速另测）
+- [ ] arm64 性能优化：det/rec 分阶段耗时剖析（hilog 隐私脱敏，需埋点细化）、NNRT/NPU 加速
 - [ ] xlsx 导出（libxlsxwriter 编译进 NDK）+ 系统分享；ModelManager 按需下载落地
 - [ ] rec 多宽度分档（480/640）；图像清理（去章/去水印）、多图批量

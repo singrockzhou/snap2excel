@@ -15,6 +15,9 @@
 #include <vector>
 #include "pipeline/pipeline.h"
 
+// hilog/log.h 已把 LOG_DOMAIN/LOG_TAG 定义为宏，先取消再自定义
+#undef LOG_DOMAIN
+#undef LOG_TAG
 static constexpr int LOG_DOMAIN = 0x0000;
 static constexpr const char *LOG_TAG = "Snap2ExcelNative";
 
@@ -151,11 +154,15 @@ static napi_value EngineVersion(napi_env env, napi_callback_info info) {
 
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
+    // 与 Index.d.ts 对齐：导出名为 ocrNative 的对象，方法挂在其上
+    napi_value ocr = nullptr;
+    napi_create_object(env, &ocr);
     napi_property_descriptor desc[] = {
         {"recognizeTable", nullptr, RecognizeTable, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"engineVersion", nullptr, EngineVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
-    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
+    napi_define_properties(env, ocr, sizeof(desc) / sizeof(desc[0]), desc);
+    napi_set_named_property(env, exports, "ocrNative", ocr);
     return exports;
 }
 EXTERN_C_END

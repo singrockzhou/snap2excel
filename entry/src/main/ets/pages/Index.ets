@@ -56,6 +56,12 @@ struct Index {
       }
       .width('100%')
 
+      Button(this.running ? '自测中…' : '内置测试图识别（真机自测）')
+        .width('100%')
+        .backgroundColor('#4A90D9')
+        .enabled(!this.running)
+        .onClick(() => this.runBuiltinTest())
+
       Text(this.message)
         .fontSize(13)
         .fontColor('#666666')
@@ -76,7 +82,7 @@ struct Index {
                     .backgroundColor(rowIndex === 0 ? '#EFF3FF' : Color.White)
                 }, (cell: string, cIdx: number) => `${rowIndex}-${cIdx}-${cell}`)
               }
-              .alignItems(VerticalAlign.Stretch)
+              .alignItems(VerticalAlign.Center)
             }, (row: string[], rIdx: number) => `row-${rIdx}`)
           }
         }
@@ -100,6 +106,28 @@ struct Index {
     .height('100%')
     .backgroundColor('#FAFAFA')
     .alignItems(HorizontalAlign.Start)
+  }
+
+  private async runBuiltinTest(): Promise<void> {
+    this.running = true;
+    this.message = '内置测试图识别中…（首次需复制模型+初始化，约几秒）';
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const path: string = await OcrService.builtinTestImagePath(ctx);
+      this.imagePath = `file://${path}`;
+      const res: TableResult = await OcrService.recognize(path, ctx);
+      this.result = res;
+      this.message = `完成：${res.rowCount} 行 × ${res.colCount} 列，耗时 ${res.costMs} ms（引擎：${res.engine}）`;
+    } catch (err) {
+      // native reject 的是字符串（非 Error 对象），统一转成可读文本
+      const msg: string = typeof err === 'string' ? err
+        : err instanceof Error ? err.message
+        : (err && typeof (err as ESObject).message === 'string') ? (err as ESObject).message as string
+        : String(err);
+      this.message = `自测失败：${msg}`;
+    } finally {
+      this.running = false;
+    }
   }
 
   private pickImage(): void {

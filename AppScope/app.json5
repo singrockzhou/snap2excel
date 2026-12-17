@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.x500x.snap2excel",
+    "bundleName": "com.zhou.snap2excel",
     "vendor": "Snap2Excel-PP",
     "versionCode": 1000000,
     "versionName": "1.0.0",

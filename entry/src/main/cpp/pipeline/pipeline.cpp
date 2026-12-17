@@ -30,11 +30,6 @@ bool TablePipeline::Init(const std::string &modelDir, int thread_num) {
         return false;
     }
 #endif
-    ctx_ = mslite::CreateContext(thread_num);
-    if (!ctx_) {
-        init_err_ = "MSContextCreate 失败";
-        return false;
-    }
     struct Entry {
         const char *file;
         mslite::Model *model;
@@ -46,12 +41,29 @@ bool TablePipeline::Init(const std::string &modelDir, int thread_num) {
         {"slanet_encoder_s.ms", &encoder_},
         {"slanet_step_s.ms", &step_},
     };
+    std::vector<std::string> failures;
     for (const Entry &e : entries) {
-        std::string err;
-        if (!e.model->BuildFromFile(JoinPath(modelDir, e.file), ctx_, &err)) {
-            init_err_ = std::string(e.file) + ": " + err;
-            return false;
+        // 每模型独立 context（设备 2.7 引擎：context 由首个 model 独占，共享即 rc=-3）
+        mslite::MSContextHandle ctx = mslite::CreateContext(thread_num);
+        if (!ctx) {
+            failures.push_back(std::string(e.file) + ": MSContextCreate 失败");
+            continue;
         }
+        ctxs_.push_back(ctx);
+        std::string err;
+        if (!e.model->BuildFromFile(JoinPath(modelDir, e.file), ctx, &err)) {
+            failures.push_back(std::string(e.file) + ": " + err);
+        }
+    }
+    if (!failures.empty()) {
+        // 汇总全部失败模型（真机诊断：一次看到所有不兼容的模型）
+        std::string joined;
+        for (size_t i = 0; i < failures.size(); ++i) {
+            if (i) joined += " | ";
+            joined += failures[i];
+        }
+        init_err_ = joined;
+        return false;
     }
     // 字典
     if (!imgproc::ReadTextLines(JoinPath(modelDir, "ppocr_keys_v1.txt"), &rec_charset_) ||
