@@ -20,7 +20,7 @@ const COLOR_LINE: string = '#E4E7EC';      // 分隔线/描边
 @Entry
 @Component
 struct Index {
-  @State imageUris: string[] = [];  // 多选（>1 张可导出合并 PDF，免费）
+  @State imageUris: string[] = [];  // 多选（文档截图 >1 张可合并导出 PDF，免费）
   @State imagePath: string = '';    // 预览与单图导出用（可点缩略图切换）
   @State result: TableResult | null = null;
   @State running: boolean = false;
@@ -220,7 +220,7 @@ struct Index {
           Text('支持拍照 / 截图 / 多选（最多 9 张）')
             .fontSize(12)
             .fontColor(COLOR_SUB)
-          Text('拍照自动矫正去阴影 · 多图可导出合并 PDF')
+          Text('拍照自动矫正去阴影 · 文档截图多图可合并导出 PDF')
             .fontSize(12)
             .fontColor(COLOR_SUB)
         }
@@ -261,7 +261,7 @@ struct Index {
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
           .width('100%')
-          Text(`共 ${this.imageUris.length} 张，可导出合并 PDF`)
+          Text(`共 ${this.imageUris.length} 张，识别后可逐张导出；文档截图可合并 PDF`)
             .fontSize(11)
             .fontColor(COLOR_SUB)
             .width('100%')
@@ -448,7 +448,7 @@ struct Index {
         .width('100%')
 
         if (this.imageUris.length > 1) {
-          Button(`导出合并 PDF（${this.imageUris.length} 张）· 免费`)
+          Button(`导出合并 PDF（${this.imageUris.length} 张，每张一页）· 免费`)
             .width('100%')
             .height(40)
             .fontSize(14)
@@ -804,7 +804,7 @@ struct Index {
       });
   }
 
-  /** 多选图片：maxSelectNumber=9；>1 张时可逐张识别并导出合并 PDF。 */
+  /** 多选图片：maxSelectNumber=9；>1 张逐张识别，文档截图可合并导出 PDF（每张一页）。 */
   private pickImage(): void {
     const opts = new photoAccessHelper.PhotoSelectOptions();
     opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
