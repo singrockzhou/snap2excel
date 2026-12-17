@@ -111,7 +111,7 @@ struct Index {
   LeftPanel() {
     Row() {
       Column({ space: 2 }) {
-        Text('Snap2Excel')
+        Text('截图识表')
           .fontSize(24)
           .fontWeight(FontWeight.Bold)
         Text(this.imageUris.length > 1
@@ -124,7 +124,7 @@ struct Index {
           : 'Excel（.xlsx）导出为永久会员功能（一次买断）')
           .fontSize(12)
           .fontColor(this.isMember ? '#2E7D32' : '#B8860B')
-        Text('v0.7.0 · 免费识别 + 会员买断导出 Excel')
+        Text('v0.7.1 · 截图识表 · 免费识别 + 会员买断导出 Excel')
           .fontSize(11)
           .fontColor('#AAAAAA')
       }
