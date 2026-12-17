@@ -186,7 +186,18 @@ PipelineResult TablePipeline::Recognize(const std::string &image_path) {
     // ---- 5. 汇总 ----
     res.rows = std::move(sres.rows);
     res.n_steps = sres.n_steps;
-    for (const auto &r : res.rows) res.cols = std::max(res.cols, static_cast<int>(r.size()));
+    res.cols = sres.n_cols; // 网格列数（含合并展开）
+    res.cells.reserve(sres.cells.size());
+    for (const auto &c : sres.cells) {
+        CellInfo ci;
+        ci.row = c.row;
+        ci.col = c.col;
+        ci.rowspan = c.rowspan;
+        ci.colspan = c.colspan;
+        ci.text = c.text;
+        ci.bbox = c.bbox;
+        res.cells.push_back(std::move(ci));
+    }
     res.costMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_all).count();
     return res;
 }

@@ -284,6 +284,73 @@ int StageExport(const std::string &dir) {
     return rc;
 }
 
+// P5b：合并单元格导出验证——合成带 colspan/rowspan 的结果 → 三格式落盘，
+//   结构校验（mergeCells/gridSpan/vMerge/PDF 矢量文本）由 tools/p5/check_exports.py 完成
+int StageMergeExport(const std::string &dir) {
+    pipeline::PipelineResult res;
+    res.cols = 4;
+    // 稠密网格：cell(0,0) colspan=2；cell(1,3) rowspan=2（其下 (2,3) 为覆盖空位）
+    res.rows = {
+        {"标题合并", "", "B", "C"},
+        {"D", "E", "F", "纵向合并"},
+        {"G", "H", "I", ""},
+    };
+    auto box = [](float x0, float y0, float w, float h) {
+        return std::vector<float>{x0, y0, x0 + w, y0, x0 + w, y0 + h, x0, y0 + h};
+    };
+    const float cw = 120, ch = 36, ox = 20, oy = 15;
+    auto B = [&](int r, int c, int rs, int cs) {
+        return box(ox + c * cw, oy + r * ch, cs * cw, rs * ch);
+    };
+    res.cells = {
+        {0, 0, 1, 2, "标题合并", B(0, 0, 1, 2)},
+        {0, 2, 1, 1, "B", B(0, 2, 1, 1)},
+        {0, 3, 1, 1, "C", B(0, 3, 1, 1)},
+        {1, 0, 1, 1, "D", B(1, 0, 1, 1)},
+        {1, 1, 1, 1, "E", B(1, 1, 1, 1)},
+        {1, 2, 1, 1, "F", B(1, 2, 1, 1)},
+        {1, 3, 2, 1, "纵向合并", B(1, 3, 2, 1)},
+        {2, 0, 1, 1, "G", B(2, 0, 1, 1)},
+        {2, 1, 1, 1, "H", B(2, 1, 1, 1)},
+        {2, 2, 1, 1, "I", B(2, 2, 1, 1)},
+    };
+
+    const std::string outdir = JoinPath(dir, "export_test");
+#ifdef _WIN32
+    _mkdir(outdir.c_str());
+#else
+    mkdir(outdir.c_str(), 0755);
+#endif
+    int rc = 0;
+    struct Fmt { const char *name, *ext; };
+    const Fmt fmts[] = {{"xlsx", "xlsx"}, {"docx", "docx"}, {"pdf", "pdf"}};
+    for (const Fmt &f : fmts) {
+        const std::string out = JoinPath(outdir, std::string("merge_export.") + f.ext);
+        std::string err;
+        const bool ok = (std::string(f.name) == "pdf")
+            ? pipeline::ExportResultToPdf(res, "", out, &err) // 合成结果自带 bbox，无需原图
+            : pipeline::ExportResultToFile(res, f.name, out, &err);
+        if (!ok) {
+            std::printf("[merge] %s FAIL: %s\n", f.ext, err.c_str());
+            rc = 1;
+            continue;
+        }
+        FILE *fp = std::fopen(out.c_str(), "rb");
+        if (!fp) {
+            std::printf("[merge] %s FAIL: 文件不存在\n", f.ext);
+            rc = 1;
+            continue;
+        }
+        std::fseek(fp, 0, SEEK_END);
+        const long sz = std::ftell(fp);
+        std::fclose(fp);
+        std::printf("[merge] %s: %ld bytes -> PASS（写入 %s）\n", f.ext, sz, out.c_str());
+    }
+    std::printf("[merge] %s（结构校验: python tools/p5/check_exports.py --merge）\n",
+                rc == 0 ? "PASS" : "FAIL");
+    return rc;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -307,6 +374,7 @@ int main(int argc, char **argv) {
     if (s == "init5" || s == "all") rc |= StageInitProbe(dir);
     if (s == "e2e" || s == "all") rc |= StageE2E(dir);
     if (s == "export" || s == "all") rc |= StageExport(dir);
+    if (s == "merge" || s == "all") rc |= StageMergeExport(dir);
     std::printf("==== 总体: %s (rc=%d) ====\n", rc == 0 ? "PASS" : "FAIL", rc);
     return rc;
 }

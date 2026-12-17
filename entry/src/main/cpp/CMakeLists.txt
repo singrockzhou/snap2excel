@@ -7,10 +7,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(NATIVERENDER_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})
 
+# ---- libharu（PDF 矢量导出，vendor 源码编译静态库，零外部依赖）----
+file(GLOB HARU_SOURCES ${NATIVERENDER_ROOT_PATH}/third_party/libharu/src/*.c)
+add_library(hpdf STATIC ${HARU_SOURCES})
+target_include_directories(hpdf PUBLIC
+    ${NATIVERENDER_ROOT_PATH}/third_party/libharu/include
+    ${NATIVERENDER_ROOT_PATH}/third_party/libharu/config
+)
+target_compile_options(hpdf PRIVATE -O2 -w)
+
 include_directories(
     ${NATIVERENDER_ROOT_PATH}
     ${NATIVERENDER_ROOT_PATH}/include
     ${NATIVERENDER_ROOT_PATH}/pipeline
+    ${NATIVERENDER_ROOT_PATH}/third_party/libharu/include
+    ${NATIVERENDER_ROOT_PATH}/third_party/libharu/config
 )
 
 add_library(entry SHARED
@@ -35,6 +46,7 @@ target_link_libraries(entry PUBLIC
     ${ace-lib}
     ${napi-lib}
     ${mslite-lib}
+    hpdf
 )
 
 # TODO(P5):

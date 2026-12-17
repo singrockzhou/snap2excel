@@ -60,8 +60,9 @@ ArkTS (ArkUI) ──NAPI──> C++ 识别流水线 (NDK, arm64-v8a)
 | P2 ✅ | SLANet_plus 单步拆分转 MindIR（Loop 阻断已解决）；端到端流水线 20/20 单元格与标准答案一致（详见 tools/p2/README.md）；RT-DETR 替代仍待定 |
 | P3 ✅ | validate_mindir_p2.py 移植成 C++（mslite_runner + validate_p2，13 次运行全部 PASS，数值与 Python 逐位一致，全流程 131ms；详见 tools/p3/README.md）——此即鸿蒙 NDK 推理接入蓝本 |
 | P4 ✅ | C++ 流水线接入鸿蒙 NDK：det/cls/rec + 表格全流水线纯 C++（无 OpenCV）写入 entry/src/main/cpp/pipeline/，NAPI/ArkTS/CMake 全部接通，模型随包内置；主机验证 e2e GT 20/20（det 6.4e-5 / encoder 5.3e-5 / bbox 3.0e-5，连续 5 次 PASS，详见 tools/p4/README.md）；真机验证 ✅（HarmonyOS 7.0 / MLN-AL00：5 行 × 4 列全对，955~1060 ms，含图标设计；关键坑：MSContext 每模型独占 + 设备引擎 2.7.0 版本告警，详见 tools/p4/README.md） |
-| P5 ✅ | 导出三格式（自写 minimal OOXML/PDF writer，无三方库）：XLSX（数值/文本格，openpyxl 验证）/ Word（w:tbl）/ PDF（截图 JPEG 嵌 A4）；NAPI exportTable + DocumentViewPicker 另存；PC 适配 deviceTypes+=2in1 + 宽屏 760vp 居中（详见 tools/p5/README.md，真机导出自动化验证待设备重连补测） |
-| P6 | 系统分享直达；ModelManager 按需下载落地；PDF 矢量文本层（libharu + CJK 字体）；rec 多宽度分档、图像清理、多图批量、跨页合并 |
+| P5 ✅ | 导出三格式（自写 minimal OOXML/PDF writer，无三方库）：XLSX（数值/文本格，openpyxl 验证）/ Word（w:tbl）/ PDF（截图 JPEG 嵌 A4）；NAPI exportTable + DocumentViewPicker 另存；PC 适配 deviceTypes+=2in1 + 宽屏 760vp 居中（详见 tools/p5/README.md） |
+| P5b ✅ | 合并单元格（解析结构 token 中的 colspan/rowspan → 稠密网格 + 锚点 cells）：XLSX mergeCells / DOCX gridSpan+vMerge / PDF 按 bbox 重绘表格；PDF 升级 libharu 矢量还原——嵌入系统 TrueType 子集（设备 HarmonyOS Sans → 主机 simhei，逐候选独立 doc 探测）+ Identity-H/UTF-8 + ToUnicode，中文矢量文本可复制可检索，无字体/无 bbox 时降级截图 JPEG 嵌 A4；libharu 2.4.4 vendor 进 third_party 源码编译（零外部依赖，双平台同源）；主机验证：e2e 导出 PDF 文本 pypdf 提取与识别结果一致、合并区间 A1:B1+D2:D3 经 openpyxl 校验、真机导出 PDF 生成成功（详见 tools/p5/README.md P5b 节） |
+| P6 | 系统分享直达；ModelManager 按需下载落地；rec 多宽度分档、图像清理、多图批量、跨页合并 |
 
 ## 协议与致谢
 

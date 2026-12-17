@@ -39,11 +39,6 @@ float OddMax(const std::vector<float> &b) {
 float EvenMean(const std::vector<float> &b) { return (b[0] + b[2] + b[4] + b[6]) / 4; }
 float OddMean(const std::vector<float> &b) { return (b[1] + b[3] + b[5] + b[7]) / 4; }
 
-struct CellBox {
-    int row = 0;
-    std::vector<float> bbox; // 8 值，原图坐标
-};
-
 } // namespace
 
 bool Preprocess488(const imgproc::Image &img, std::vector<float> *x, double *ratio) {
@@ -190,32 +185,81 @@ void AssignTexts(const std::vector<DetRecItem> &items, StructureResult *result) 
         for (int j = 0; j < kBBox; ++j)
             result->cells_bbox[s][j] = result->raw_bbox[static_cast<size_t>(s) * kBBox + j] * scale;
     }
-    // 行/列结构 → 单元格
-    int n_rows = 0;
-    for (const auto &t : result->struct_tokens)
-        if (t == "<tr>") ++n_rows;
-    result->n_rows = n_rows;
-    std::vector<CellBox> cell_boxes;
-    int r = -1;
-    for (int i = 0; i < static_cast<int>(result->struct_tokens.size()); ++i) {
+
+    // ---- token 流解析（P5b）：行/列/单元格 + colspan/rowspan ----
+    // SLANet_plus 字典 token：<thead> <tbody> <tr> </tr> <td > </td>
+    //   <td></td>（空单元格简写）以及 ' colspan="N"' ' rowspan="N"'。
+    //   单元格以 "<td" 开启、">" 提交（span token 出现在两者之间）。
+    struct Pending {
+        bool open = false;
+        int rowspan = 1, colspan = 1;
+        int step = -1;
+    };
+    auto ParseSpan = [](const std::string &t) -> int {
+        const size_t q1 = t.find('"');
+        const size_t q2 = t.rfind('"');
+        if (q1 == std::string::npos || q2 == std::string::npos || q2 <= q1) return 1;
+        int v = std::atoi(t.substr(q1 + 1, q2 - q1 - 1).c_str());
+        return v > 0 ? v : 1;
+    };
+
+    result->cells.clear();
+    int r = -1, col = 0;
+    Pending pend;
+    int n_cols = 0, n_rows = 0;
+    auto Commit = [&](int step) {
+        TableCell c;
+        c.row = r;
+        c.col = col;
+        c.rowspan = pend.rowspan;
+        c.colspan = pend.colspan;
+        c.step = step;
+        if (step >= 0 && step < n_steps) c.bbox = result->cells_bbox[step];
+        result->cells.push_back(std::move(c));
+        col += pend.colspan;
+        if (col > n_cols) n_cols = col;
+        pend = Pending();
+    };
+    for (int i = 0; i < n_steps; ++i) {
         const std::string &t = result->struct_tokens[i];
         if (t == "<tr>") {
+            if (pend.open) Commit(i); // 结构异常兜底：上一单元格未闭合
             ++r;
-        } else if (t == "<td>" || t == "<td" || t == "<td></td>") {
-            CellBox cb;
-            cb.row = r;
-            cb.bbox = result->cells_bbox[i];
-            cell_boxes.push_back(cb);
+            col = 0;
+            if (r + 1 > n_rows) n_rows = r + 1;
+        } else if (t == "<td") {
+            if (pend.open) Commit(i);
+            pend.open = true;
+            pend.rowspan = 1;
+            pend.colspan = 1;
+            pend.step = i;
+        } else if (t == "<td></td>") {
+            if (pend.open) Commit(i); // 前一格未闭合先提交
+            pend.open = true;
+            pend.rowspan = 1;
+            pend.colspan = 1;
+            pend.step = i;
+            Commit(i);
+        } else if (t.rfind(" colspan=\"", 0) == 0) {
+            pend.colspan = ParseSpan(t);
+        } else if (t.rfind(" rowspan=\"", 0) == 0) {
+            pend.rowspan = ParseSpan(t);
+        } else if (t == ">") {
+            if (pend.open) Commit(i);
         }
     }
+    if (pend.open) Commit(n_steps - 1); // 末尾未闭合兜底
+    result->n_rows = n_rows;
+    result->n_cols = n_cols;
+
     // 文本中心 → 包含它的单元格中中心距离最近者；未命中兜底全表最近（P3 元组字典序口径）
-    std::vector<std::vector<std::string>> assign(cell_boxes.size());
+    std::vector<std::vector<std::string>> assign(result->cells.size());
     for (const DetRecItem &d : items) {
         std::pair<float, float> best_dist{1e30f, 1e30f};
         int best = -1;
         bool in_any = false;
-        for (size_t k = 0; k < cell_boxes.size(); ++k) {
-            const auto &b = cell_boxes[k].bbox;
+        for (size_t k = 0; k < result->cells.size(); ++k) {
+            const auto &b = result->cells[k].bbox;
             const bool inside = EvenMin(b) - 5 <= d.cx && d.cx <= EvenMax(b) + 5 &&
                                 OddMin(b) - 5 <= d.cy && d.cy <= OddMax(b) + 5;
             if (!inside) continue;
@@ -227,8 +271,8 @@ void AssignTexts(const std::vector<DetRecItem> &items, StructureResult *result) 
             }
         }
         if (!in_any) {
-            for (size_t k = 0; k < cell_boxes.size(); ++k) {
-                const auto &b = cell_boxes[k].bbox;
+            for (size_t k = 0; k < result->cells.size(); ++k) {
+                const auto &b = result->cells[k].bbox;
                 std::pair<float, float> dist{std::fabs(EvenMean(b) - d.cx), std::fabs(OddMean(b) - d.cy)};
                 if (best < 0 || dist < best_dist) {
                     best_dist = dist;
@@ -238,21 +282,16 @@ void AssignTexts(const std::vector<DetRecItem> &items, StructureResult *result) 
         }
         if (best >= 0) assign[best].push_back(d.text);
     }
-    // 组织成行列文本（按结构顺序，空单元格保留）
-    result->rows.assign(n_rows, {});
-    {
-        std::vector<int> col_of_row(n_rows, 0);
-        for (size_t k = 0; k < cell_boxes.size(); ++k) {
-            const int row = cell_boxes[k].row;
-            if (row < 0 || row >= n_rows) continue;
-            std::string text;
-            for (size_t i = 0; i < assign[k].size(); ++i) {
-                if (i) text += " ";
-                text += assign[k][i];
-            }
-            result->rows[row].push_back(text);
-            ++col_of_row[row];
+    // 单元格文本（多段空格连接）+ 稠密网格（合并覆盖位置为空串）
+    result->rows.assign(n_rows, std::vector<std::string>(n_cols));
+    for (size_t k = 0; k < result->cells.size(); ++k) {
+        TableCell &c = result->cells[k];
+        for (size_t i = 0; i < assign[k].size(); ++i) {
+            if (i) c.text += " ";
+            c.text += assign[k][i];
         }
+        if (c.row >= 0 && c.row < n_rows && c.col >= 0 && c.col < n_cols)
+            result->rows[c.row][c.col] = c.text;
     }
 }
 

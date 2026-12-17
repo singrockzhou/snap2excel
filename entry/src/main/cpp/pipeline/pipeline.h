@@ -22,9 +22,19 @@
 
 namespace pipeline {
 
+/** 锚点单元格（P5b：含合并 span 与 bbox，导出合并单元格与 PDF 矢量还原用）。
+ *  被合并覆盖的位置不在 cells 中，导出层按 rowspan/colspan 展开。 */
+struct CellInfo {
+    int row = 0, col = 0;
+    int rowspan = 1, colspan = 1;
+    std::string text;          // UTF-8
+    std::vector<float> bbox;   // 8 值原图坐标；空 = 无（PDF 矢量还原不可用时走截图兜底）
+};
+
 struct PipelineResult {
-    std::vector<std::vector<std::string>> rows; // 二维单元格文本
-    int cols = 0;
+    std::vector<std::vector<std::string>> rows; // 稠密二维网格（合并覆盖位置为空串）
+    int cols = 0;                               // 网格列数（n_cols）
+    std::vector<CellInfo> cells;                // 锚点单元格（结构顺序）
     long long costMs = 0;
     std::string engine; // self-mslite / mock
     std::string error;  // 非空 = 失败原因

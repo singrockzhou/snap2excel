@@ -28,13 +28,25 @@ struct DetRecItem {
     std::string text;     // UTF-8
 };
 
+/** 锚点单元格（P5b：解析结构 token 中的 colspan/rowspan）。
+ *  被合并覆盖的位置不出现在 cells 中，由导出层按 span 展开。 */
+struct TableCell {
+    int row = 0, col = 0;
+    int rowspan = 1, colspan = 1;
+    int step = -1;             // 对应结构 token 的步序
+    std::vector<float> bbox;   // 8 值原图坐标（PDF 矢量还原用）
+    std::string text;          // 分配到的文本（多段空格连接）
+};
+
 struct StructureResult {
     std::vector<std::string> struct_tokens;      // "<tr>" "<td>" ...
     std::vector<float> raw_bbox;                 // 每步 bbox（488 画布归一化），n_steps*8
     int orig_max = 0;                            // 原图 max(oh,ow)，AssignTexts 重标定用
     std::vector<std::vector<float>> cells_bbox;  // 每步 bbox（原图坐标，AssignTexts 填充）
     int n_rows = 0;
-    std::vector<std::vector<std::string>> rows;  // 行列文本（最终结果）
+    int n_cols = 0;                              // 网格列数（max(col+colspan)）
+    std::vector<std::vector<std::string>> rows;  // 稠密网格（合并覆盖位置为空串）
+    std::vector<TableCell> cells;                // 锚点单元格（结构顺序）
     int n_steps = 0;
     double loop_ms = 0; // step 循环耗时
 };
@@ -50,7 +62,8 @@ bool Structurize(mslite::Model &encoder, mslite::Model &step, const std::vector<
                  const std::vector<std::string> &dict_tokens, StructureResult *result,
                  std::string *err = nullptr);
 
-/** det/rec 文本 → 单元格分配（最小中心距离，P2/P3 口径），填充 result->rows。 */
+/** det/rec 文本 → 单元格分配（最小中心距离，P2/P3 口径），填充 result->rows/cells。
+ *  P5b：同时解析 token 流中的 colspan/rowspan，产出锚点单元格与稠密网格。 */
 void AssignTexts(const std::vector<DetRecItem> &items, StructureResult *result);
 
 } // namespace table
