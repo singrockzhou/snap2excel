@@ -196,6 +196,46 @@ export class MembershipService {
     }
   }
 
+  /**
+   * 启动 / 打开付费墙时的静默恢复：后台查询华为账号下已拥有的会员商品，
+   * 查到已支付订单则直接写入本地权益（多端互通：其他设备购买后无需手动点恢复购买）。
+   * 不弹窗、不向用户报错——未登录 / 网络异常 / 未开通内购等情况静默跳过，仅记日志。
+   * 返回 true 表示恢复成功（调用方据此点亮会员状态）。
+   */
+  static async silentRestore(ctx: common.UIAbilityContext): Promise<boolean> {
+    if (DEV_MOCK_PURCHASE) {
+      return false;
+    }
+    try {
+      const param: iap.QueryPurchasesParameter = {
+        productType: iap.ProductType.NONCONSUMABLE
+      };
+      const res: iap.QueryPurchasesResult = await iap.queryOwnedPurchases(ctx, param);
+      const list: string[] = res.inAppPurchaseDataList !== undefined ? res.inAppPurchaseDataList : [];
+      for (const raw of list) {
+        let d: PurchaseData = {};
+        try {
+          d = JSON.parse(raw) as PurchaseData;
+        } catch (parseErr) {
+          continue;
+        }
+        const pid: string = d.productId !== undefined ? d.productId : '';
+        const paid: boolean = d.purchaseState === undefined || d.purchaseState === 0;
+        if (paid && (pid === PRODUCT_EARLY || pid === PRODUCT_STD)) {
+          const orderId: string = d.purchaseOrderId !== undefined ? d.purchaseOrderId : '';
+          await MembershipService.saveOwned(ctx, true, pid, orderId);
+          hilog.info(0x0000, TAG, 'silent restore ok: %{public}s', pid);
+          return true;
+        }
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(0x0000, TAG, 'silent restore skipped code=%{public}d msg=%{public}s',
+        e.code, JSON.stringify(e.message));
+    }
+    return false;
+  }
+
   /** IAP 错误码转可读提示 */
   private static describeError(e: BusinessError): string {
     switch (e.code) {

@@ -47,6 +47,15 @@ struct Index {
     MembershipService.load(ctx).then((st: MemberState) => {
       this.isMember = st.isMember;
       this.earlyBird = st.earlyBird;
+      // 启动静默恢复：本地无权益时，后台查询华为账号下的会员订单并自动点亮（多端互通）
+      if (!st.isMember) {
+        MembershipService.silentRestore(ctx).then((ok: boolean) => {
+          if (ok && !this.isMember) {
+            this.isMember = true;
+            this.message = '已自动恢复会员权益 ✓';
+          }
+        });
+      }
     });
   }
 
@@ -110,7 +119,7 @@ struct Index {
           .layoutWeight(1)
           .width('100%')
         }
-        Text('v0.7.1 · 截图识表 · 免费识别 + 会员买断导出 Excel')
+        Text('v0.7.2 · 截图识表 · 免费识别 + 会员买断导出 Excel')
           .fontSize(11)
           .fontColor('#A9AFB8')
           .textAlign(TextAlign.Center)
@@ -597,7 +606,7 @@ struct Index {
           .enabled(!this.purchasing)
           .onClick(() => this.onRestore())
 
-        Text('通过华为应用市场（IAP）完成支付，实际价格以支付页为准；更换设备或重新安装后可点“恢复购买”找回权益。')
+        Text('通过华为应用市场（IAP）完成支付，实际价格以支付页为准。会员权益跟随华为账号：多设备登录同一账号自动同步，更换设备或重新安装后也可点“恢复购买”找回权益。')
           .fontSize(11)
           .fontColor('#A0A6B0')
           .width('100%')
@@ -655,6 +664,13 @@ struct Index {
     this.purchasing = false;
     this.payReason = fromXlsx ? '导出 Excel（.xlsx）为会员功能，开通后立即解锁并继续导出' : '';
     this.showPaywall = true;
+    // 打开付费墙时静默恢复：其他设备购买过的会员自动点亮并跳过付费墙（多端互通）
+    const ctx = getContext(this) as common.UIAbilityContext;
+    MembershipService.silentRestore(ctx).then((ok: boolean) => {
+      if (ok && !this.isMember) {
+        this.applyMember('已自动恢复会员权益');
+      }
+    });
   }
 
   private closePaywall(): void {
