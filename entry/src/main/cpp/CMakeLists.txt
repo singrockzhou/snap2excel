@@ -17,6 +17,7 @@ add_library(entry SHARED
     napi/ocr_napi.cpp
     pipeline/pipeline.cpp
     pipeline/table_structure.cpp
+    pipeline/table_export.cpp
     pipeline/ocr_det.cpp
     pipeline/ocr_rec.cpp
     pipeline/imgproc.cpp

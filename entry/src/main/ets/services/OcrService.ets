@@ -36,4 +36,24 @@ export class OcrService {
     }
     return ocrNative.recognizeTable(localPath, modelDir);
   }
+
+  /**
+   * 识别并导出为文档文件（P5）：xlsx / docx / pdf。
+   * 返回 native 在 cacheDir 下生成的临时文件路径，调用方负责通过 DocumentViewPicker 另存。
+   */
+  static async exportFile(imageUri: string, format: string,
+                          context: common.UIAbilityContext): Promise<string> {
+    const modelDir: string = await ModelManager.ensureModels(context);
+    let localPath: string = imageUri;
+    if (imageUri.startsWith('file://media/') || imageUri.startsWith('photo://')) {
+      const src = fileIo.openSync(imageUri, fileIo.OpenMode.READ_ONLY);
+      const dst = `${context.cacheDir}/table_input.img`;
+      fileIo.copyFileSync(src.fd, dst);
+      fileIo.closeSync(src.fd);
+      localPath = dst;
+    } else if (imageUri.startsWith('file://')) {
+      localPath = imageUri.substring('file://'.length);
+    }
+    return ocrNative.exportTable(localPath, modelDir, format, context.cacheDir);
+  }
 }

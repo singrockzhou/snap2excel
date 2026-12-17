@@ -12,6 +12,13 @@ export interface OcrNative {
    *                  与 ppocr_keys_v1.txt、dict.txt，由 ModelManager.ensureModels 准备）
    */
   recognizeTable(imagePath: string, modelDir: string): Promise<TableResult>;
+  /**
+   * 识别并导出为文档文件（P5）。
+   * @param format 'xlsx' | 'docx' | 'pdf'
+   * @param outDir 输出目录（建议 context.cacheDir，导出后由 ArkTS picker 另存）
+   * @returns resolve 完整输出文件路径（outDir/table_export.<ext>）
+   */
+  exportTable(imagePath: string, modelDir: string, format: string, outDir: string): Promise<string>;
   /** 获取当前推理引擎版本信息（用于“关于”页） */
   engineVersion(): string;
 }

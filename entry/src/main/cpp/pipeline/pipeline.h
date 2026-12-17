@@ -69,3 +69,13 @@ private:
 };
 
 } // namespace pipeline
+
+// ---- 导出（P5，实现在 table_export.cpp）----
+namespace pipeline {
+/** 识别结果 → XLSX / DOCX 文件（format: "xlsx"|"docx"）。 */
+bool ExportResultToFile(const PipelineResult &result, const std::string &format,
+                        const std::string &out_path, std::string *err = nullptr);
+/** 识别结果 + 原始截图 → PDF（截图以 JPEG 嵌入 A4 页）。 */
+bool ExportResultToPdf(const PipelineResult &result, const std::string &image_path,
+                       const std::string &out_path, std::string *err = nullptr);
+} // namespace pipeline

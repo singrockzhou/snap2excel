@@ -26,6 +26,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <direct.h> // _mkdir
+#else
+#include <sys/stat.h> // mkdir
 #endif
 
 namespace {
@@ -224,6 +227,63 @@ int StageInitProbe(const std::string &dir) {
     return 0;
 }
 
+// P5：导出验证——e2e 识别结果 → xlsx/docx/pdf 三格式落盘（结构校验由 tools/p5/check_exports.py 完成）
+int StageExport(const std::string &dir) {
+    pipeline::TablePipeline pipe;
+    if (!pipe.Init(dir)) {
+        std::fprintf(stderr, "[fatal] init: %s\n", pipe.initError().c_str());
+        return 2;
+    }
+    const std::string image = JoinPath(dir, "test_table.png");
+    pipeline::PipelineResult res = pipe.Recognize(image);
+    if (!res.error.empty()) {
+        std::fprintf(stderr, "[fatal] recognize: %s\n", res.error.c_str());
+        return 2;
+    }
+    const std::string outdir = JoinPath(dir, "export_test");
+#ifdef _WIN32
+    _mkdir(outdir.c_str());
+#else
+    mkdir(outdir.c_str(), 0755);
+#endif
+    int rc = 0;
+    struct Fmt { const char *name, *ext; };
+    const Fmt fmts[] = {{"xlsx", "xlsx"}, {"docx", "docx"}, {"pdf", "pdf"}};
+    for (const Fmt &f : fmts) {
+        const std::string out = JoinPath(outdir, std::string("table_export.") + f.ext);
+        std::string err;
+        const bool ok = (std::string(f.name) == "pdf")
+            ? pipeline::ExportResultToPdf(res, image, out, &err)
+            : pipeline::ExportResultToFile(res, f.name, out, &err);
+        if (!ok) {
+            std::printf("[export] %s FAIL: %s\n", f.ext, err.c_str());
+            rc = 1;
+            continue;
+        }
+        FILE *fp = std::fopen(out.c_str(), "rb");
+        if (!fp) {
+            std::printf("[export] %s FAIL: 文件不存在\n", f.ext);
+            rc = 1;
+            continue;
+        }
+        std::fseek(fp, 0, SEEK_END);
+        const long sz = std::ftell(fp);
+        std::fseek(fp, 0, SEEK_SET);
+        unsigned char magic[4] = {0, 0, 0, 0};
+        std::fread(magic, 1, 4, fp);
+        std::fclose(fp);
+        const bool magic_ok = (std::string(f.ext) == "pdf")
+            ? (magic[0] == '%' && magic[1] == 'P' && magic[2] == 'D' && magic[3] == 'F')
+            : (magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4);
+        std::printf("[export] %s: %ld bytes, magic %s -> %s\n", f.ext, sz,
+                    magic_ok ? "OK" : "BAD", magic_ok ? "PASS" : "FAIL");
+        if (!magic_ok) rc = 1;
+    }
+    std::printf("[export] %s（产物在 %s，结构校验: python tools/p5/check_exports.py）\n",
+                rc == 0 ? "PASS" : "FAIL", outdir.c_str());
+    return rc;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -246,6 +306,7 @@ int main(int argc, char **argv) {
     if (s == "table" || s == "all") rc |= StageTable(dir);
     if (s == "init5" || s == "all") rc |= StageInitProbe(dir);
     if (s == "e2e" || s == "all") rc |= StageE2E(dir);
+    if (s == "export" || s == "all") rc |= StageExport(dir);
     std::printf("==== 总体: %s (rc=%d) ====\n", rc == 0 ? "PASS" : "FAIL", rc);
     return rc;
 }

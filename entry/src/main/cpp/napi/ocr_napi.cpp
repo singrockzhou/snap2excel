@@ -9,6 +9,7 @@
 // 于真机——应用进程存活期间重复 Recognize，不做 Model 重建）。
 #include "napi/native_api.h"
 #include <hilog/log.h>
+#include <cstdio>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -147,9 +148,95 @@ static napi_value RecognizeTable(napi_env env, napi_callback_info info) {
 
 static napi_value EngineVersion(napi_env env, napi_callback_info info) {
     napi_value v;
-    napi_create_string_utf8(env, "snap2excel-harmony 0.4.0 (pipeline: mslite det/rec/table, P4)",
+    napi_create_string_utf8(env, "snap2excel-harmony 0.5.0 (pipeline: mslite det/rec/table + export xlsx/docx/pdf, P5)",
                             NAPI_AUTO_LENGTH, &v);
     return v;
+}
+
+// ---- 导出（P5）：exportTable(imagePath, modelDir, format, outDir) → Promise<string> ----
+// 流程：EnsureInit → Recognize → 按格式写 outDir/table_export.<ext>，resolve 返回完整文件路径。
+// 无状态设计（导出独立重跑识别）：设备端重识别约 1s，避免缓存一致性问题。
+struct ExportContext {
+    napi_deferred deferred;
+    napi_async_work work = nullptr;
+    std::string image_path;
+    std::string model_dir;
+    std::string format; // xlsx / docx / pdf
+    std::string out_dir;
+    std::string out_file;   // 成功时的完整输出路径
+    size_t out_bytes = 0;
+    std::string error;      // 非空 = 失败原因
+};
+
+static void ExecuteExport(napi_env env, void *data) {
+    auto *ctx = static_cast<ExportContext *>(data);
+    EnsureInit(ctx->model_dir, &ctx->error);
+    if (!g_init_ok) return;
+    StripFileScheme(&ctx->image_path);
+    pipeline::PipelineResult result = g_pipeline.Recognize(ctx->image_path);
+    if (!result.error.empty()) {
+        ctx->error = result.error;
+        return;
+    }
+    std::string ext = ctx->format == "pdf" ? "pdf" : (ctx->format == "docx" ? "docx" : "xlsx");
+    ctx->out_file = ctx->out_dir + "/table_export." + ext;
+    std::string err;
+    bool ok = false;
+    if (ctx->format == "pdf") {
+        ok = pipeline::ExportResultToPdf(result, ctx->image_path, ctx->out_file, &err);
+    } else {
+        ok = pipeline::ExportResultToFile(result, ctx->format, ctx->out_file, &err);
+    }
+    if (!ok) {
+        ctx->error = err.empty() ? "导出失败" : err;
+        return;
+    }
+    FILE *f = std::fopen(ctx->out_file.c_str(), "rb");
+    if (f) {
+        std::fseek(f, 0, SEEK_END);
+        ctx->out_bytes = static_cast<size_t>(std::ftell(f));
+        std::fclose(f);
+    }
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, "export ok: %{public}s (%zu bytes)",
+                 ctx->out_file.c_str(), ctx->out_bytes);
+}
+
+static void CompleteExport(napi_env env, napi_status status, void *data) {
+    auto *ctx = static_cast<ExportContext *>(data);
+    if (!ctx->error.empty() || ctx->out_file.empty()) {
+        napi_value msg;
+        napi_create_string_utf8(env, ctx->error.c_str(), NAPI_AUTO_LENGTH, &msg);
+        napi_reject_deferred(env, ctx->deferred, msg);
+    } else {
+        napi_value path;
+        napi_create_string_utf8(env, ctx->out_file.c_str(), NAPI_AUTO_LENGTH, &path);
+        napi_resolve_deferred(env, ctx->deferred, path);
+    }
+    napi_delete_async_work(env, ctx->work);
+    delete ctx;
+}
+
+static napi_value ExportTable(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4] = {nullptr, nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc < 4) {
+        napi_throw_error(env, nullptr, "exportTable(imagePath, modelDir, format, outDir) 需要四个参数");
+        return nullptr;
+    }
+    auto *ctx = new ExportContext();
+    ctx->image_path = GetStr(env, args[0]);
+    ctx->model_dir = GetStr(env, args[1]);
+    ctx->format = GetStr(env, args[2]);
+    ctx->out_dir = GetStr(env, args[3]);
+
+    napi_value promise;
+    napi_create_promise(env, &ctx->deferred, &promise);
+    napi_value resource;
+    napi_create_string_utf8(env, "exportTable", NAPI_AUTO_LENGTH, &resource);
+    napi_create_async_work(env, nullptr, resource, ExecuteExport, CompleteExport, ctx, &ctx->work);
+    napi_queue_async_work(env, ctx->work);
+    return promise;
 }
 
 EXTERN_C_START
@@ -159,6 +246,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     napi_create_object(env, &ocr);
     napi_property_descriptor desc[] = {
         {"recognizeTable", nullptr, RecognizeTable, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"exportTable", nullptr, ExportTable, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"engineVersion", nullptr, EngineVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, ocr, sizeof(desc) / sizeof(desc[0]), desc);
