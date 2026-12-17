@@ -275,3 +275,54 @@ DocumentViewPicker 保存。导出为无状态设计：独立重跑识别（设�
 验证：规划书/句子文档接缝伪影清零（仅剩模型级误识如"新酬"）；
 check_exports --doc 9/9；e2e 20/20；p5c PASS；真机 v0.6.2 内置文档自测 6 段、
 导出 docx 6 段 0 表格文本干净。
+
+## P7：英文识别修复——空格恢复 + 词间距补全 + 行结构保持（2026-12-17 傍晚）
+
+用户反馈：英文内容导出乱码、错词、单词粘连无空格（"AsarockmusicloverIplaythe..."）。
+
+### 根因
+
+1. **空格类被丢弃**：rec 模型输出 C=6625（0=blank，1..6623=ppocr_keys_v1.txt，
+   6624=空格 use_space_char）。`CtcDecode` / `RecOncePos` 把 `best-1 >= charset.size()`
+   直接跳过 → 空格永远不输出，英文单词全部粘连。
+2. **空格类漏检**：模型对部分词间空格只在 blank 步给出次高概率（0.05~0.5，
+   argmax 是 blank），argmax 解码仍会漏空格（electric guitar / to enjoy / in our…）。
+3. **分段切点丢空格**：分段切点常吸附在词间空格谷底，空格贴裁切边被
+   edge_drop 残片过滤丢弃（"electricguitar"）。
+4. **中英之间空格**：模型对 ASCII↔汉字间空格不敏感（"Unit 2 重点句子" 的 2|重）。
+5. **换行结构丢失**：文档模式把中文句和下方缩进的英文译文行合并成同一段，
+   原图的两行结构被压平。
+
+### 修复
+
+- `ocr_rec.cpp` `CtcDecode` / `pipeline.cpp` `RecOncePos`：
+  - 空格类（idx == charset.size()）输出 ' '；
+  - blank 步空格概率 ≥0.05 且前后最近非 blank 字符均为 ASCII 时补空格
+    （用 prev_char 跨多个 blank 步判定；中文块里该概率只出现在数字/标点
+    边界，规则限定 ASCII-ASCII 不误伤中文）；
+  - `NormalizeSpaces`：折叠连续空格、去首尾；删除两个非 ASCII 字符之间的
+    空格（汉字间不插空格）；列表编号 "1.作为" → "1. 作为"。
+- `RecLineText`：统一走带字位置路径（单段也走）；段边残片过滤对空格豁免
+  （两侧段都保留时由 AlignMerge 去重）；合并后按像素空白列宽补
+  ASCII↔汉字间空格（仅汉字表意文字 U+4E00..9FFF，全角标点有右侧留白不参与；
+  空白 ≥0.30×行高）。
+- `doc_layout.cpp` `BuildParagraphs`：前段以句末标点（。！？.!?，不含分号）
+  结束且下一行右缩进 >0.8×正文行高 → 独立成段（英文译文行保留换行与缩进）；
+  副标题增加短文本限制（n_chars≤30），避免满宽长句被误判居中副标题。
+- `table_export.cpp` `ExportDocxDocument`：非居中段落统一按 x0 相对左基准
+  换算缩进（1px≈15 twips），英文行缩进 345 twips 与原文一致；PDF 矢量页
+  沿用 x0 定位，自然保持缩进。
+
+### 验证
+
+- sentences 26 段：标题 + 说明 + 12 组「中文句 / 英文译文行」独立成段，
+  英文全句空格正确（electric guitar / to enjoy / hobby together / in our /
+  over/ more），与原图逐行一致；PDF 文本层逐行可提取。
+- plan 6 段（bullet 折行仍完整合并）；balance 表格 16×5 不变。
+- `check_exports.py --doc` 9/9 PASS；e2e 20/20；p5c PASS；HAP v0.6.4 构建成功。
+- 已知上限：mobile rec 汉字近形误识（着→署、薪→新）为模型精度上限。
+
+### 调试
+
+- `S2E_REC_DEBUG=1`：打印分段与逐字 x 轨迹；
+- `S2E_DOC_DEBUG=1`（host_validate doc）：打印段落 x0/y0/height。

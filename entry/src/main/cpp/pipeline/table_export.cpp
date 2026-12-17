@@ -345,14 +345,27 @@ bool ExportDocxDocument(const PipelineResult &r, const std::string &path, std::s
     std::string doc = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                       "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
                       "<w:body>";
+    // 左基准（非居中段落的最小 x0）：缩进段落按相对 x0 还原（1px≈15 twips）
+    float base_x0 = 1e30f;
+    for (const DocParagraph &p : r.paragraphs) {
+        if (p.type == DOC_TITLE || p.type == DOC_SUBTITLE) continue;
+        base_x0 = std::min(base_x0, p.x0);
+    }
+    if (base_x0 > 1e29f) base_x0 = 0;
     for (const DocParagraph &p : r.paragraphs) {
         const DocParaStyle st = DocStyleFor(p.type);
+        int indent = st.indent;
+        if (!st.center) {
+            // 统一按 x0 相对左基准缩进（英文译文行等缩进段落与原文对齐）
+            const int extra = static_cast<int>((p.x0 - base_x0) * 15.0f);
+            indent = std::max(extra, 0);
+        }
         std::string rpr;
         if (st.bold) rpr += "<w:b/>";
         rpr += "<w:sz w:val=\"" + std::to_string(st.sz) + "\"/>";
         std::string ppr = "<w:pPr>";
         if (st.center) ppr += "<w:jc w:val=\"center\"/>";
-        if (st.indent > 0) ppr += "<w:ind w:left=\"" + std::to_string(st.indent) + "\"/>";
+        if (indent > 0) ppr += "<w:ind w:left=\"" + std::to_string(indent) + "\"/>";
         if (st.space_before > 0)
             ppr += "<w:spacing w:before=\"" + std::to_string(st.space_before) + "\"/>";
         ppr += "<w:rPr>" + rpr + "</w:rPr></w:pPr>";

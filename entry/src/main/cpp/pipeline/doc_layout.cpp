@@ -89,6 +89,17 @@ bool EndsWithTerminator(const std::string &t) {
     return false;
 }
 
+// 句末终结标点（不含分号：分号后仍可能是同一 bullet 的续行）
+bool EndsWithSentenceEnd(const std::string &t) {
+    if (t.empty()) return true;
+    static const char *const kEnd[] = {"。", "！", "？", ".", "!", "?"};
+    for (const char *p : kEnd) {
+        const size_t n = std::char_traits<char>::length(p);
+        if (t.size() >= n && t.compare(t.size() - n, n, p) == 0) return true;
+    }
+    return false;
+}
+
 // 逻辑行（同 y 文本块聚合）
 struct DocLine {
     std::string text;
@@ -212,7 +223,11 @@ void BuildParagraphs(const std::vector<table::DetRecItem> &items, int img_w,
         // 字号相近才合并（标题与副标题层级不同不吸并）
         const float hd = std::fabs(nx.h - cur.h);
         const bool same_scale = hd <= 0.35f * std::max(nx.h, cur.h);
-        const bool merge = !IsStructuralStart(nx.text) && same_scale &&
+        // 前段已终结且下一行明显右缩进（如中文句下方的英文译文行）→ 保留
+        // 独立段落（换行与缩进与原图一致，不与上句粘连）
+        const bool indented_block = EndsWithSentenceEnd(cur.text) &&
+                                    nx.x0 > cur.x0 + 0.8f * body_h;
+        const bool merge = !IsStructuralStart(nx.text) && same_scale && !indented_block &&
                            (gap < 2.3f * body_h || cur_open) &&
                            nx.x0 >= cur.x0 - 0.3f * body_h;
         if (merge) {
@@ -251,8 +266,9 @@ void BuildParagraphs(const std::vector<table::DetRecItem> &items, int img_w,
             dp.type = DOC_TITLE; // 大标题（字号显著大于正文，通常居中）
         } else if (para_idx == 0 && centered && n_chars <= 40 && !IsStructuralStart(p.text)) {
             dp.type = DOC_TITLE; // 顶部首段居中短文本 = 标题（字号不显著时兜底）
-        } else if (p.h >= 1.08f * body_h && centered && !IsStructuralStart(p.text)) {
-            dp.type = DOC_SUBTITLE; // 次大字号且水平居中（编号/列表行不参与）
+        } else if (p.h >= 1.08f * body_h && centered && n_chars <= 30 &&
+                   !IsStructuralStart(p.text)) {
+            dp.type = DOC_SUBTITLE; // 次大字号且水平居中的短文本（长行满宽不算居中）
         } else if (IsChapterStart(p.text)) {
             dp.type = DOC_HEADING; // 节标题（"一、"）
         } else if (IsStructuralStart(p.text)) {

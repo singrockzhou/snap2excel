@@ -19,25 +19,6 @@ using imgproc::JoinPath;
 
 namespace {
 
-// ---- rec 单段推理（Preprocess + Run + CTC），供整行/分段识别共用 ----
-bool RecOnce(mslite::Model &rec, const Image &crop, const std::vector<std::string> &charset,
-             std::string *text, std::string *err) {
-    std::vector<float> in;
-    int rw = 0;
-    ocr::RecPostprocessor::Preprocess(crop, &in, &rw);
-    std::vector<mslite::Model::OutputBuffer> outs;
-    if (!rec.Run({{0, in.data()}}, &outs, err) || outs.empty()) return false;
-    const mslite::TensorInfo &oi = outs[0].info;
-    if (oi.shape.size() != 3 || oi.shape[1] <= 0 || oi.shape[2] <= 0) {
-        if (err) *err = "rec 输出 shape 异常: " + mslite::ShapeToString(oi);
-        return false;
-    }
-    *text = ocr::RecPostprocessor::CtcDecode(
-        reinterpret_cast<const float *>(outs[0].bytes.data()),
-        static_cast<int>(oi.shape[1]), static_cast<int>(oi.shape[2]), charset);
-    return true;
-}
-
 // ---- rec 单段推理（带字位置，P6.1）：返回字符序列 + 各字时间步中心 ----
 // 用于分段拼接按字符在行内的 x 位置去重（同一字只取一次，取离裁切边缘更远的读数）。
 struct RecPosChar {
@@ -61,19 +42,64 @@ bool RecOncePos(mslite::Model &rec, const Image &crop, const std::vector<std::st
     const int C = static_cast<int>(oi.shape[2]);
     const float *logits = reinterpret_cast<const float *>(outs[0].bytes.data());
     chars->clear();
-    int prev = -1;
+    // 先算每步 argmax，供 blank 步向前看下一个非 blank 字符（判定英文词界）
+    std::vector<int> best(static_cast<size_t>(T), 0);
     for (int t = 0; t < T; ++t) {
         const float *row = logits + static_cast<size_t>(t) * C;
-        int best = 0;
+        int b = 0;
         for (int c = 1; c < C; ++c)
-            if (row[c] > row[best]) best = c;
-        if (best != prev && best != 0 && best - 1 < static_cast<int>(charset.size())) {
-            RecPosChar rc;
-            rc.ch = charset[best - 1];
-            rc.t = static_cast<float>(t) + 0.5f;
-            chars->push_back(std::move(rc));
+            if (row[c] > row[b]) b = c;
+        best[static_cast<size_t>(t)] = b;
+    }
+    const int sp_idx = static_cast<int>(charset.size()) + 1;
+    auto AsciiChar = [&](int b) {
+        if (b <= 0 || b - 1 >= static_cast<int>(charset.size())) return false;
+        const std::string &ch = charset[static_cast<size_t>(b - 1)];
+        return ch.size() == 1 && static_cast<unsigned char>(ch[0]) < 0x80;
+    };
+    int prev = -1;      // 上一步 argmax（CTC 折叠）
+    int prev_char = 0;  // 上一个非 blank 字符（可跨多个 blank 步）
+    for (int t = 0; t < T; ++t) {
+        const int b = best[static_cast<size_t>(t)];
+        const float *row = logits + static_cast<size_t>(t) * C;
+        if (b == 0) {
+            // P7：词间空格类未取 argmax（blank 次高）时，按空格概率补空格
+            if (sp_idx < C && C == static_cast<int>(charset.size()) + 2 &&
+                row[sp_idx] >= 0.05f) {
+                int nxt = 0;
+                for (int u = t + 1; u < T; ++u)
+                    if (best[static_cast<size_t>(u)] != 0) {
+                        nxt = best[static_cast<size_t>(u)];
+                        break;
+                    }
+                if (AsciiChar(prev_char) && AsciiChar(nxt) &&
+                    (chars->empty() || chars->back().ch != " ")) {
+                    RecPosChar rc;
+                    rc.ch = " ";
+                    rc.t = static_cast<float>(t) + 0.5f;
+                    chars->push_back(std::move(rc));
+                }
+            }
+            prev = 0;
+            continue;
         }
-        prev = best;
+        if (b != prev) {
+            const int idx = b - 1;
+            if (idx < static_cast<int>(charset.size())) {
+                RecPosChar rc;
+                rc.ch = charset[static_cast<size_t>(idx)];
+                rc.t = static_cast<float>(t) + 0.5f;
+                chars->push_back(std::move(rc));
+            } else if (idx == static_cast<int>(charset.size())) {
+                // 空格类（use_space_char）：保留位置，供英文词间距与分段拼接
+                RecPosChar rc;
+                rc.ch = " ";
+                rc.t = static_cast<float>(t) + 0.5f;
+                chars->push_back(std::move(rc));
+            }
+        }
+        prev = b;
+        prev_char = b;
     }
     if (rw) *rw = rw_local;
     if (t_len) *t_len = T;
@@ -105,6 +131,59 @@ int FindValleyX(const Image &crop, int lo, int hi, int target) {
     if (best_cnt > std::max(3, crop.h / 4)) return target;
     return best_x;
 }
+/** 空白规范化（P7）：
+ *  - 连续空格折叠为一个、去首尾空格；
+ *  - 中文/全角字符之间的空格删除（rec 空格类在汉字间偶发激活，
+ *    中文排版不应有字间空格）；ASCII 与中文之间保留（"1. 作为"）。 */
+std::string NormalizeSpaces(const std::string &s) {
+    struct Tok { std::string t; bool ascii; };
+    std::vector<Tok> toks;
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > s.size()) len = 1;
+        Tok tk;
+        tk.t = s.substr(i, len);
+        tk.ascii = (len == 1);
+        toks.push_back(std::move(tk));
+        i += len;
+    }
+    std::vector<Tok> out;
+    for (size_t k = 0; k < toks.size(); ++k) {
+        if (toks[k].t != " ") {
+            out.push_back(toks[k]);
+            continue;
+        }
+        // 空格：跳过连续空格；判前后字符
+        if (out.empty()) continue; // 行首
+        size_t nxt = k + 1;
+        while (nxt < toks.size() && toks[nxt].t == " ") ++nxt;
+        if (nxt >= toks.size()) continue; // 行尾
+        const bool prev_ascii = out.back().ascii;
+        const bool next_ascii = toks[nxt].ascii;
+        if (!prev_ascii && !next_ascii) continue; // 中文之间的空格删除
+        out.push_back(toks[k]);
+    }
+    std::string r;
+    r.reserve(s.size());
+    for (const Tok &t : out) r += t.t;
+    // 编号前缀补空格："1.作为" → "1. 作为"（原图列表编号后有空隙）
+    {
+        size_t d = 0;
+        while (d < r.size() && r[d] >= '0' && r[d] <= '9') ++d;
+        if (d >= 1 && d <= 3 && d < r.size() && r[d] == '.' && d + 1 < r.size() &&
+            r[d + 1] != ' ') {
+            const unsigned char nc = static_cast<unsigned char>(r[d + 1]);
+            if (!(nc >= '0' && nc <= '9')) r.insert(d + 1, " ");
+        }
+    }
+    return r;
+}
+
 /** 一行文本识别（P6.1）：等效宽 ≤ 320 直识；超宽行按等效宽 300 分段、
  *  段间重叠 140（约 3 汉字），切分点吸附字符间隙（垂直投影谷底）。
  *  段间拼接按字符位置（P6.1 位置拼接）：每段 rec 输出带时间步，时间步线性
@@ -113,14 +192,8 @@ int FindValleyX(const Image &crop, int lo, int hi, int target) {
  *  是否一致（文本重叠对齐在 rec 有差异时会重字/漏字）。 */
 std::string RecLineText(mslite::Model &rec, const Image &crop,
                         const std::vector<std::string> &charset, std::string *err) {
-    const double equiv = static_cast<double>(crop.w) * ocr::RecPostprocessor::kRecH /
-                         std::max(crop.h, 1);
-    if (equiv <= ocr::RecPostprocessor::kRecW) {
-        std::string t;
-        if (!RecOnce(rec, crop, charset, &t, err)) return "";
-        return t;
-    }
     // ---- 1. 构造分段（原图像素口径）----
+    // 统一走带字位置路径（单段也走）：末尾可按像素间隙补中英之间的空格。
     const double px_per_equiv = crop.h / static_cast<double>(ocr::RecPostprocessor::kRecH);
     const int seg_w = static_cast<int>(300.0 * px_per_equiv);
     const int step = std::max(1, static_cast<int>(160.0 * px_per_equiv)); // 300-140 等效（重叠 ~3 汉字）
@@ -193,7 +266,10 @@ std::string RecLineText(mslite::Model &rec, const Image &crop,
             const float ml = left_cut ? (xa - static_cast<float>(s.x0)) : 1e9f;
             const float mr = right_cut ? (static_cast<float>(s.x0 + s.w) - xa) : 1e9f;
             const float m = std::min(ml, mr);
-            if (m < edge_drop) continue;
+            // 空格不按边缘残片丢弃：分段切点常落在词间空格谷底，两侧段都把
+            // 空格判为贴边而丢弃会导致接缝处丢空格（"electricguitar"）。
+            // 两侧都保留时由 AlignMerge 去重。
+            if (m < edge_drop && c.ch != " ") continue;
             PChar pc;
             pc.ch = c.ch;
             pc.x = xa;
@@ -304,9 +380,54 @@ std::string RecLineText(mslite::Model &rec, const Image &crop,
         merged.insert(merged.end(), m.begin(), m.end());
         merged.insert(merged.end(), cur.begin() + static_cast<ptrdiff_t>(pb), cur.end());
     }
+    // ---- 5. 中英之间空格兜底（P7）----
+    // 模型对 ASCII 与汉字之间的空格类不敏感（如标题 "Unit 2 重点句子" 的 2|重），
+    // 按两字之间的空白列宽判定：英文词间空白明显宽于汉字字距。
+    auto IsAsciiAlnumCh = [](const std::string &ch) {
+        if (ch.size() != 1) return false;
+        const unsigned char c = static_cast<unsigned char>(ch[0]);
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    };
+    auto IsCjkCh = [](const std::string &ch) {
+        // 仅汉字表意文字（U+4E00..U+9FFF 首字节 E4..E9）；
+        // 全角标点（：，。（）等 E3/EF）自带右侧留白，不能按空白列判空格
+        if (ch.size() < 3) return false;
+        const unsigned char c0 = static_cast<unsigned char>(ch[0]);
+        return c0 >= 0xE4 && c0 <= 0xE9;
+    };
+    auto BlankRunX = [&](float xa, float xb) {
+        int lo = static_cast<int>(std::floor(xa)) + 1;
+        int hi = static_cast<int>(std::ceil(xb)) - 1;
+        lo = std::max(0, lo);
+        hi = std::min(crop.w - 1, hi);
+        int best = 0, run = 0;
+        for (int x = lo; x <= hi; ++x) {
+            bool ink = false;
+            for (int y = 0; y < crop.h; ++y) {
+                const uint8_t *p = crop.data.data() + (static_cast<size_t>(y) * crop.w + x) * 3;
+                if ((p[0] + p[1] + p[2]) / 3 < 150) {
+                    ink = true;
+                    break;
+                }
+            }
+            if (ink) run = 0;
+            else if (++run > best) best = run;
+        }
+        return best;
+    };
+    const int cjk_gap_min = std::max(3, static_cast<int>(0.30f * static_cast<float>(crop.h)));
     std::string out;
-    for (const PChar &c : merged) out += c.ch;
-    return out;
+    for (size_t i = 0; i < merged.size(); ++i) {
+        out += merged[i].ch;
+        if (i + 1 >= merged.size()) continue;
+        const std::string &ca = merged[i].ch;
+        const std::string &cb = merged[i + 1].ch;
+        if (ca == " " || cb == " ") continue;
+        const bool mixed = (IsAsciiAlnumCh(ca) && IsCjkCh(cb)) || (IsCjkCh(ca) && IsAsciiAlnumCh(cb));
+        if (!mixed) continue;
+        if (BlankRunX(merged[i].x, merged[i + 1].x) >= cjk_gap_min) out += ' ';
+    }
+    return NormalizeSpaces(out);
 }
 
 } // namespace

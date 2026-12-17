@@ -26,22 +26,67 @@ void RecPostprocessor::Preprocess(const imgproc::Image &crop, std::vector<float>
     }
 }
 
+namespace {
+// P7：rec 空格类（use_space_char）在部分词间只以次高概率出现（argmax 是 blank）。
+// 实测英文词间 blank 步的空格概率 0.1~0.5，词内 blank 基本为 0；
+// 中文块里空格概率只在 中文/数字/标点 边界偶发（不应插空格）。
+// 规则：blank 步空格概率 ≥ kSpaceProbMin 且前后最近非 blank 字符均为 ASCII
+// （英文词界）→ 输出空格。
+constexpr float kSpaceProbMin = 0.05f;
+} // namespace
+
 std::string RecPostprocessor::CtcDecode(const float *logits, int t_len, int c_len,
                                         const std::vector<std::string> &charset) {
-    // P1 端到端口径（validate_onnx.py ctc_decode）：blank=0，字符 i → charset[i-1]；
-    // i-1 >= charset.size()（即 6624=空格等）直接跳过，不插入占位符。
-    std::string out;
-    int prev = -1;
+    // CTC 口径：blank=0，字符 i → charset[i-1]（1..6623）；
+    // i-1 == charset.size()（6624）为空格类（PaddleOCR use_space_char）。
+    // P7 修复：此前空格类被跳过，英文单词全部粘连（"Iplaytheguitar"）。
+    const int sp_idx = static_cast<int>(charset.size()) + 1;
+    std::vector<int> best(static_cast<size_t>(std::max(t_len, 0)), 0);
     for (int t = 0; t < t_len; ++t) {
         const float *row = logits + static_cast<size_t>(t) * c_len;
-        int best = 0;
+        int b = 0;
         for (int c = 1; c < c_len; ++c)
-            if (row[c] > row[best]) best = c;
-        if (best != prev && best != 0) {
-            if (best - 1 < static_cast<int>(charset.size())) out += charset[best - 1];
-            // else: 索引 6624=空格等，跳过
+            if (row[c] > row[b]) b = c;
+        best[static_cast<size_t>(t)] = b;
+    }
+    auto AsciiChar = [&](int b) {
+        if (b <= 0 || b - 1 >= static_cast<int>(charset.size())) return false;
+        const std::string &ch = charset[static_cast<size_t>(b - 1)];
+        return ch.size() == 1 && static_cast<unsigned char>(ch[0]) < 0x80;
+    };
+    std::string out;
+    int prev = -1;      // 上一步 argmax（CTC 折叠用）
+    int prev_char = 0;  // 上一个非 blank 字符（空格判定用，可跨多个 blank 步）
+    for (int t = 0; t < t_len; ++t) {
+        const int b = best[static_cast<size_t>(t)];
+        if (b == 0) {
+            // 词间空格（空格概率次高）：前后非 blank 字符均为 ASCII 才补空格
+            if (sp_idx < c_len && c_len == static_cast<int>(charset.size()) + 2) {
+                const float *row = logits + static_cast<size_t>(t) * c_len;
+                if (row[sp_idx] >= kSpaceProbMin) {
+                    int nxt = 0;
+                    for (int u = t + 1; u < t_len; ++u)
+                        if (best[static_cast<size_t>(u)] != 0) {
+                            nxt = best[static_cast<size_t>(u)];
+                            break;
+                        }
+                    if (AsciiChar(prev_char) && AsciiChar(nxt) && !out.empty() &&
+                        out.back() != ' ')
+                        out += ' ';
+                }
+            }
+            prev = 0;
+            continue;
         }
-        prev = best;
+        if (b != prev) {
+            const int idx = b - 1;
+            if (idx < static_cast<int>(charset.size()))
+                out += charset[static_cast<size_t>(idx)];
+            else if (idx == static_cast<int>(charset.size()))
+                out += ' ';
+        }
+        prev = b;
+        prev_char = b;
     }
     return out;
 }

@@ -476,7 +476,11 @@ int StageDoc(const std::string &dir) {
             const char *type_names[] = {"正文", "标题", "副标题", "节标题", "列表"};
             for (size_t i = 0; i < res.paragraphs.size(); ++i) {
                 const pipeline::DocParagraph &p = res.paragraphs[i];
-                std::printf("  段%zu[%s] %s\n", i, type_names[p.type], p.text.c_str());
+                if (std::getenv("S2E_DOC_DEBUG"))
+                    std::printf("  段%zu[%s] x0=%.1f y0=%.1f h=%.1f %s\n", i,
+                                type_names[p.type], p.x0, p.y0, p.height, p.text.c_str());
+                else
+                    std::printf("  段%zu[%s] %s\n", i, type_names[p.type], p.text.c_str());
             }
         } else {
             std::printf("  表格 %zu 行 × %d 列\n", res.rows.size(), res.cols);
