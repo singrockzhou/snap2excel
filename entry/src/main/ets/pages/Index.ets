@@ -17,7 +17,7 @@ const COLOR_TEXT: string = '#1F2329';      // 主文字
 const COLOR_SUB: string = '#7A8290';       // 次文字
 const COLOR_LINE: string = '#E4E7EC';      // 分隔线/描边
 const BP_WIDE: number = 700;               // 双栏断点：≥700vp 开双栏（折叠展开/平板竖屏/PC 宽窗）
-const BP_CONTENT_MAX: number = 1120;       // 超宽屏（平板横屏/三折叠展开/2in1）内容限宽居中
+const BP_CONTENT_MAX: number = 1000;       // 超宽屏（PC 最大化~1040vp/平板横屏）内容限宽居中
 const BP_COMPACT: number = 340;            // 极窄断点：竖折外屏（~260-320vp）；直板手机竖屏 360vp 不触发
 
 @Entry
