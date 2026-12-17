@@ -3,7 +3,7 @@
     "bundleName": "com.zhou.snap2excel",
     "vendor": "Snap2Excel-PP",
     "versionCode": 1000000,
-    "versionName": "0.6.2",
+    "versionName": "0.6.3",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

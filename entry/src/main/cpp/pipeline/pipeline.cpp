@@ -394,42 +394,119 @@ PipelineResult TablePipeline::Recognize(const std::string &image_path) {
     std::fprintf(stderr, "[trace] decode ok %dx%d\n", img.w, img.h);
 
     // ---- 2. det ----
-    std::vector<float> det_in;
-    ocr::DetPostprocessor::Preprocess(img, &det_in);
-    std::fprintf(stderr, "[trace] det preprocess ok\n");
-    // letterbox 是等比缩放（左上对齐、右/下补零），坐标回映射必须用同一比例。
-    // P6 修复：此前 x/y 分别除以 kDetW/img.w 与 kDetH/img.h，非方形图上 x 坐标
-    // 全部失真（test_table.png 接近方形，历次验证未暴露）。
-    const float det_ratio =
+    // P6.2 大图/小字自适应分块：整图缩进 352x640 后文字被压到 ~5px（如 812x746
+    // 的 Excel 截图），DBNet 漏检/连框严重。缩放比 < 0.65 时按 2x2 重叠分块
+    // 逐块检测再合并（每块文字在 det 输入里放大约 1.8 倍）。
+    const float det_scale_full =
         std::min(static_cast<float>(ocr::DetPostprocessor::kDetH) / img.h,
                  static_cast<float>(ocr::DetPostprocessor::kDetW) / img.w);
-    std::vector<mslite::Model::OutputBuffer> det_outs;
+    const bool use_tiles = det_scale_full < 0.65f && img.w >= 400 && img.h >= 400;
+    std::vector<ocr::DetBox> det_boxes;
     const auto t_det = std::chrono::steady_clock::now();
     std::string err;
-    if (!det_.Run({{0, det_in.data()}}, &det_outs, &err) || det_outs.empty()) {
-        res.error = "det 推理失败: " + err;
-        return res;
+    if (!use_tiles) {
+        std::vector<float> det_in;
+        ocr::DetPostprocessor::Preprocess(img, &det_in);
+        std::fprintf(stderr, "[trace] det preprocess ok\n");
+        std::vector<mslite::Model::OutputBuffer> det_outs;
+        if (!det_.Run({{0, det_in.data()}}, &det_outs, &err) || det_outs.empty()) {
+            res.error = "det 推理失败: " + err;
+            return res;
+        }
+        std::fprintf(stderr, "[trace] det run ok\n");
+        // det 输出 (1,H,W,1)/(1,1,H,W) 都压成 H*W
+        const size_t prob_num = det_outs[0].bytes.size() / sizeof(float);
+        if (prob_num < static_cast<size_t>(ocr::DetPostprocessor::kDetH) *
+                           ocr::DetPostprocessor::kDetW) {
+            res.error = "det 输出尺寸异常: " + mslite::ShapeToString(det_outs[0].info);
+            return res;
+        }
+        const ocr::DetOutput det_res = ocr::DetPostprocessor::Postprocess(
+            reinterpret_cast<const float *>(det_outs[0].bytes.data()),
+            ocr::DetPostprocessor::kDetH, ocr::DetPostprocessor::kDetW, det_scale_full,
+            det_scale_full);
+        det_boxes = det_res.boxes;
+    } else {
+        const int nx = std::max(1, (img.w + 699) / 700);
+        const int ny = std::max(1, (img.h + 389) / 390);
+        const int tw = std::min(img.w, (img.w + nx - 1) / nx + 40);
+        const int th = std::min(img.h, (img.h + ny - 1) / ny + 40);
+        struct TileBox {
+            ocr::DetBox b;
+            bool cut = false; // 框贴分块边缘（可能被切断）
+        };
+        std::vector<TileBox> tbs;
+        for (int iy = 0; iy < ny; ++iy) {
+            const int ty = ny == 1 ? 0 : iy * (img.h - th) / (ny - 1);
+            for (int ix = 0; ix < nx; ++ix) {
+                const int tx = nx == 1 ? 0 : ix * (img.w - tw) / (nx - 1);
+                const Image tile = imgproc::CropRect(img, tx, ty, tw, th);
+                std::vector<float> det_in;
+                ocr::DetPostprocessor::Preprocess(tile, &det_in);
+                std::vector<mslite::Model::OutputBuffer> det_outs;
+                if (!det_.Run({{0, det_in.data()}}, &det_outs, &err) || det_outs.empty()) {
+                    res.error = "det 推理失败: " + err;
+                    return res;
+                }
+                const size_t prob_num = det_outs[0].bytes.size() / sizeof(float);
+                if (prob_num < static_cast<size_t>(ocr::DetPostprocessor::kDetH) *
+                                   ocr::DetPostprocessor::kDetW) {
+                    res.error = "det 输出尺寸异常: " + mslite::ShapeToString(det_outs[0].info);
+                    return res;
+                }
+                const float s = std::min(static_cast<float>(ocr::DetPostprocessor::kDetH) / th,
+                                         static_cast<float>(ocr::DetPostprocessor::kDetW) / tw);
+                const ocr::DetOutput dr = ocr::DetPostprocessor::Postprocess(
+                    reinterpret_cast<const float *>(det_outs[0].bytes.data()),
+                    ocr::DetPostprocessor::kDetH, ocr::DetPostprocessor::kDetW, s, s);
+                for (const ocr::DetBox &b : dr.boxes) {
+                    TileBox tb;
+                    tb.b = b;
+                    tb.b.x += tx;
+                    tb.b.y += ty;
+                    tb.cut = b.x <= 1 || b.y <= 1 || b.x + b.w >= tw - 1 || b.y + b.h >= th - 1;
+                    tbs.push_back(tb);
+                }
+            }
+        }
+        // 阅读序排序 + 重叠去重（IoU>0.45 视为同一框；优先保留未被分块边缘切到的）
+        std::sort(tbs.begin(), tbs.end(), [](const TileBox &a, const TileBox &b) {
+            if (std::fabs(a.b.cy() - b.b.cy()) > 4.0f) return a.b.cy() < b.b.cy();
+            return a.b.x < b.b.x;
+        });
+        std::vector<TileBox> kept;
+        for (const TileBox &tb : tbs) {
+            bool dup = false;
+            for (TileBox &k : kept) {
+                const int ix0 = std::max(k.b.x, tb.b.x);
+                const int iy0 = std::max(k.b.y, tb.b.y);
+                const int ix1 = std::min(k.b.x + k.b.w, tb.b.x + tb.b.w);
+                const int iy1 = std::min(k.b.y + k.b.h, tb.b.y + tb.b.h);
+                if (ix1 <= ix0 || iy1 <= iy0) continue;
+                const float inter = static_cast<float>((ix1 - ix0) * (iy1 - iy0));
+                const float uni = static_cast<float>(k.b.w * k.b.h + tb.b.w * tb.b.h) - inter;
+                if (uni > 0 && inter / uni > 0.45f) {
+                    if (k.cut && !tb.cut) k = tb; // 未被切断的版本更完整
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) kept.push_back(tb);
+        }
+        det_boxes.reserve(kept.size());
+        for (const TileBox &k : kept) det_boxes.push_back(k.b);
     }
-    std::fprintf(stderr, "[trace] det run ok\n");
-    // det 输出 (1,H,W,1)/(1,1,H,W) 都压成 H*W
-    const size_t prob_num = det_outs[0].bytes.size() / sizeof(float);
-    if (prob_num < static_cast<size_t>(ocr::DetPostprocessor::kDetH) * ocr::DetPostprocessor::kDetW) {
-        res.error = "det 输出尺寸异常: " + mslite::ShapeToString(det_outs[0].info);
-        return res;
-    }
-    const ocr::DetOutput det_res = ocr::DetPostprocessor::Postprocess(
-        reinterpret_cast<const float *>(det_outs[0].bytes.data()),
-        ocr::DetPostprocessor::kDetH, ocr::DetPostprocessor::kDetW, det_ratio, det_ratio);
-    det_outs.clear();
-    std::fprintf(stderr, "[trace] det post ok, %zu boxes\n", det_res.boxes.size());
-    res.detMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_det).count();
-    res.n_boxes = static_cast<int>(det_res.boxes.size());
+    std::fprintf(stderr, "[trace] det post ok, %zu boxes%s\n", det_boxes.size(),
+                 use_tiles ? " (tiled)" : "");
+    res.detMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_det).count();
+    res.n_boxes = static_cast<int>(det_boxes.size());
 
     // ---- 3. rec（裁剪 + 竖排旋转 + CTC；超宽行走分段识别，P6）----
     std::vector<table::DetRecItem> detrec;
-    detrec.reserve(det_res.boxes.size());
+    detrec.reserve(det_boxes.size());
     const auto t_rec = std::chrono::steady_clock::now();
-    for (const ocr::DetBox &b : det_res.boxes) {
+    for (const ocr::DetBox &b : det_boxes) {
         Image crop = imgproc::CropRect(img, b.x, b.y, b.w, b.h);
         std::fprintf(stderr, "[trace] crop box(%d,%d,%d,%d) -> %dx%d", b.x, b.y, b.w, b.h, crop.w, crop.h);
         if (crop.h / static_cast<float>(std::max(crop.w, 1)) > 1.5f) {
@@ -448,6 +525,11 @@ PipelineResult TablePipeline::Recognize(const std::string &image_path) {
         detrec.push_back(std::move(item));
     }
     std::fprintf(stderr, "[trace] rec loop ok, %zu items\n", detrec.size());
+    if (std::getenv("S2E_BOX_DEBUG")) {
+        for (const auto &it : detrec)
+            std::fprintf(stderr, "[box] %.0f %.0f %.0f %.0f %s\n", it.x0, it.y0, it.x1, it.y1,
+                         it.text.c_str());
+    }
     res.recMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_rec).count();
 
     // ---- 4. 表格结构（encoder + step 自回归 + 单元格分配）----

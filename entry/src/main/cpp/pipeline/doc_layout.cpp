@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 
 namespace pipeline {
@@ -264,7 +265,7 @@ void BuildParagraphs(const std::vector<table::DetRecItem> &items, int img_w,
     }
 }
 
-// ---------- 几何网格重建兜底 ----------
+// ---------- 几何网格重建兜底（P6.2：表头锚定列 + 截图 UI 过滤 + 标题合并）----------
 
 bool RebuildGridByGeometry(const std::vector<table::DetRecItem> &items, int img_w,
                            std::vector<std::vector<std::string>> *rows,
@@ -274,48 +275,48 @@ bool RebuildGridByGeometry(const std::vector<table::DetRecItem> &items, int img_
     *n_cols = 0;
     if (items.empty() || img_w <= 0) return false;
 
-    // ---- 行聚类 ----
+    // ---- 1. 行聚类 ----
     std::vector<DocLine> lines;
     ClusterLines(items, &lines);
     if (lines.size() < 3) return false;
 
-    // ---- 行高中位数（列位聚类容差依据） ----
-    std::vector<float> hs;
-    for (const DocLine &l : lines) hs.push_back(l.h);
-    const float mh = std::max(Median(hs), 1.0f);
+    float img_h = 0;
+    for (const auto &it : items) img_h = std::max(img_h, it.y1);
+    if (img_h <= 0) return false;
 
-    // ---- 列位聚类：所有块 x0 排序扫描，相邻差 < 0.8*mh 归同簇 ----
-    std::vector<float> xs;
-    for (const auto &it : items)
-        if (!it.text.empty() && it.x1 > it.x0) xs.push_back(it.x0);
-    std::sort(xs.begin(), xs.end());
-    std::vector<float> col_centers;
-    float acc = 0;
-    int cnt = 0;
-    float last = 0;
-    for (size_t i = 0; i < xs.size(); ++i) {
-        if (i > 0 && xs[i] - last > 0.8f * mh) {
-            col_centers.push_back(acc / cnt);
-            acc = 0;
-            cnt = 0;
+    // ---- 2. 文本块归行 ----
+    // 过滤截图左侧行号残渣：极窄（<2% 图宽）的纯数字块（Excel 行号栏）
+    auto IsPureInt = [](const std::string &t) {
+        if (t.empty()) return false;
+        size_t i = 0;
+        while (i < t.size() && t[i] >= '0' && t[i] <= '9') ++i;
+        if (i == 0) return false;
+        // 允许尾部 ".0"（rec 把整数读成 11.0）
+        while (i < t.size()) {
+            if (t[i] != '.' && t[i] != '0') return false;
+            ++i;
         }
-        acc += xs[i];
-        ++cnt;
-        last = xs[i];
-    }
-    if (cnt > 0) col_centers.push_back(acc / cnt);
-    if (col_centers.size() < 2 || col_centers.size() > 30) return false;
-
-    // ---- 每块归 (行,列)：行 = y 区间重叠最大者，列 = 最近列位中心 ----
-    // 先统计填充量与列频率，决定兜底是否成立
-    const float tol = 0.8f * mh;
-    std::vector<int> col_count(col_centers.size(), 0);
-    int placed = 0;
+        return true;
+    };
+    auto IsGutterDigit = [img_w, &IsPureInt](const table::DetRecItem &it) {
+        if (it.x1 - it.x0 >= 0.02f * static_cast<float>(img_w)) return false;
+        return IsPureInt(it.text);
+    };
+    // 右上角单个 ASCII 字母残渣（截图列标边缘）
+    auto IsEdgeLetter = [img_w](const table::DetRecItem &it) {
+        if (it.text.size() != 1) return false;
+        const unsigned char c = static_cast<unsigned char>(it.text[0]);
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) return false;
+        return it.x0 > 0.85f * static_cast<float>(img_w);
+    };
     std::vector<const table::DetRecItem *> valid;
     for (const auto &it : items)
-        if (!it.text.empty() && it.x1 > it.x0 && it.y1 > it.y0) valid.push_back(&it);
+        if (!it.text.empty() && it.x1 > it.x0 && it.y1 > it.y0 && !IsGutterDigit(it) &&
+            !IsEdgeLetter(it))
+            valid.push_back(&it);
+    if (valid.empty()) return false;
+    std::vector<std::vector<const table::DetRecItem *>> row_items(lines.size());
     for (const auto *it : valid) {
-        // 行匹配：与行 y 区间重叠最大的行
         int best_r = -1;
         float best_ov = 0;
         for (size_t ri = 0; ri < lines.size(); ++ri) {
@@ -325,75 +326,210 @@ bool RebuildGridByGeometry(const std::vector<table::DetRecItem> &items, int img_
                 best_r = static_cast<int>(ri);
             }
         }
-        if (best_r < 0 || best_ov <= 0) continue;
-        // 列匹配：最近列位中心
-        int best_c = -1;
-        float best_d = 1e30f;
-        for (size_t ci = 0; ci < col_centers.size(); ++ci) {
-            const float d = std::fabs(it->x0 - col_centers[ci]);
-            if (d < best_d) {
-                best_d = d;
-                best_c = static_cast<int>(ci);
+        if (best_r >= 0 && best_ov > 0) row_items[static_cast<size_t>(best_r)].push_back(it);
+    }
+
+    // ---- 3. 过滤截图 UI 杂项行：顶部 ≤12% 且含 ≥2 个 ≤3 字符 ASCII 短块
+    //        （Excel 公式栏 "A1 < @ fx 资产负债表"、列标 "A B C D"）----
+    auto IsShortAscii = [](const std::string &t) {
+        if (t.empty() || t.size() > 3) return false;
+        for (const unsigned char c : t)
+            if (c >= 0x80) return false;
+        return true;
+    };
+    std::vector<bool> row_drop(lines.size(), false);
+    for (size_t ri = 0; ri < lines.size(); ++ri) {
+        if (row_items[ri].empty() || lines[ri].y0 >= 0.12f * img_h) continue;
+        int short_n = 0;
+        for (const auto *it : row_items[ri])
+            if (IsShortAscii(it->text)) ++short_n;
+        if (short_n >= 2) row_drop[ri] = true;
+    }
+
+    // 同一格被拆成多块（如"负"+"负量和净资产"）→ 取更长文本
+    auto MergeOverlap = [](std::vector<const table::DetRecItem *> v) {
+        std::sort(v.begin(), v.end(),
+                  [](const table::DetRecItem *a, const table::DetRecItem *b) {
+                      return a->x0 < b->x0;
+                  });
+        std::vector<const table::DetRecItem *> out;
+        for (const auto *it : v) {
+            if (!out.empty()) {
+                const table::DetRecItem *p = out.back();
+                const float ov = std::min(p->x1, it->x1) - std::max(p->x0, it->x0);
+                const float mn = std::min(p->x1 - p->x0, it->x1 - it->x0);
+                if (ov > 0.5f * mn) {
+                    if (it->text.size() > p->text.size()) out.back() = it;
+                    continue;
+                }
             }
+            out.push_back(it);
         }
-        if (best_c < 0 || best_d > tol) continue;
-        ++col_count[static_cast<size_t>(best_c)];
-        ++placed;
+        return out;
+    };
+
+    // ---- 4. 表头行锚定列：顶部 60% 内、非 UI 行、单元格数最多者 ----
+    // 列边界 = 相邻表头单元格 x 外缘中点；数据按中心 x 落列——
+    // 数字列右对齐（x0 随数字宽度浮动）也能正确归列（旧 x0 聚类做不到）。
+    // 门控：表头单元格须为短标签（均值 ≤10 字），否则视为文档版式返回 false。
+    int hdr = -1;
+    int hdr_n = 0;
+    for (size_t ri = 0; ri < lines.size(); ++ri) {
+        if (row_drop[ri] || row_items[ri].empty()) continue;
+        if (lines[ri].y0 > 0.6f * img_h) continue;
+        const int n = static_cast<int>(MergeOverlap(row_items[ri]).size());
+        if (n > hdr_n) {
+            hdr_n = n;
+            hdr = static_cast<int>(ri);
+        }
+    }
+    if (hdr < 0 || hdr_n < 2) return false;
+    std::vector<const table::DetRecItem *> hcols =
+        MergeOverlap(row_items[static_cast<size_t>(hdr)]);
+    if (hcols.size() < 2 || hcols.size() > 30) return false;
+    float hdr_avg_len = 0;
+    for (const auto *it : hcols) hdr_avg_len += static_cast<float>(it->text.size());
+    hdr_avg_len /= static_cast<float>(hcols.size());
+    if (hdr_avg_len > 30.0f) return false; // 表头是长句 → 文档版式
+    const int n_cols_v = static_cast<int>(hcols.size());
+    int n_cols_eff = n_cols_v;
+    std::vector<float> bounds;
+    bounds.push_back(-1e9f);
+    for (size_t i = 1; i < hcols.size(); ++i)
+        bounds.push_back((hcols[i - 1]->x1 + hcols[i]->x0) / 2.0f);
+    bounds.push_back(1e9f);
+
+    // ---- 5. 逐行归列（中心 x 落列区间；同格多块取更长文本）----
+    std::vector<std::vector<const table::DetRecItem *>> grid(lines.size());
+    int placed = 0;
+    for (size_t ri = 0; ri < lines.size(); ++ri) {
+        if (row_drop[ri]) continue;
+        grid[ri].assign(hcols.size(), nullptr);
+        for (const auto *it : row_items[ri]) {
+            const float cx = (it->x0 + it->x1) / 2.0f;
+            size_t c = 0;
+            for (size_t k = 0; k < hcols.size(); ++k) {
+                if (cx >= bounds[k] && cx < bounds[k + 1]) {
+                    c = k;
+                    break;
+                }
+            }
+            auto &slot = grid[ri][c];
+            if (slot == nullptr || it->text.size() > slot->text.size()) slot = it;
+            ++placed;
+        }
     }
     // 平均每行块数 ≥ 1.5（句子/段落列表每行 1 块，不触发本兜底）
     if (placed * 2 < static_cast<int>(lines.size()) * 3) return false;
-    // 每列出现频率 ≥ 30%（过滤噪声列）
-    int n_active = 0;
-    std::vector<int> col_map(col_centers.size(), -1);
-    for (size_t ci = 0; ci < col_count.size(); ++ci) {
-        if (col_count[ci] * 10 >= static_cast<int>(lines.size()) * 3) col_map[ci] = n_active++;
+    // 至少 2 列填充率 ≥ 30%（真表格的列有稳定内容；文档版式列填充稀疏）
+    int col_ok = 0;
+    const int n_rows_all = static_cast<int>(lines.size());
+    for (int ci = 0; ci < n_cols_v; ++ci) {
+        int fill = 0;
+        for (size_t ri = 0; ri < lines.size(); ++ri)
+            if (!row_drop[ri] && grid[ri][static_cast<size_t>(ci)] != nullptr) ++fill;
+        if (fill * 10 >= n_rows_all * 3) ++col_ok;
     }
-    if (n_active < 2) return false;
+    if (col_ok < 2) return false;
 
-    // ---- 填格（每格 ≤1 块：同格冲突取先到者，det 阅读序 = 先左后右）----
-    std::vector<std::vector<const table::DetRecItem *>> cell_of(
-        lines.size(), std::vector<const table::DetRecItem *>(n_active, nullptr));
-    for (const auto *it : valid) {
-        int best_r = -1;
-        float best_ov = 0;
+    // ---- 5b. 丢弃截图左侧行号栏列：第 0 列非空单元全为纯数字且严格递增（首值 ≤3）----
+    {
+        std::vector<int> seq;
+        bool all_digits = true;
+        int nz = 0;
         for (size_t ri = 0; ri < lines.size(); ++ri) {
-            const float ov = std::min(it->y1, lines[ri].y1) - std::max(it->y0, lines[ri].y0);
-            if (ov > best_ov) {
-                best_ov = ov;
-                best_r = static_cast<int>(ri);
+            if (row_drop[ri]) continue;
+            const table::DetRecItem *it = grid[ri][0];
+            if (!it) continue;
+            ++nz;
+            if (!IsPureInt(it->text)) {
+                all_digits = false;
+                break;
             }
+            seq.push_back(std::atoi(it->text.c_str()));
         }
-        if (best_r < 0 || best_ov <= 0) continue;
-        int best_c = -1;
-        float best_d = 1e30f;
-        for (size_t ci = 0; ci < col_centers.size(); ++ci) {
-            const float d = std::fabs(it->x0 - col_centers[ci]);
-            if (d < best_d) {
-                best_d = d;
-                best_c = static_cast<int>(ci);
+        bool asc = all_digits && nz >= 5 && seq.front() <= 3;
+        for (size_t k = 1; asc && k < seq.size(); ++k)
+            if (seq[k] <= seq[k - 1]) asc = false;
+        if (asc) {
+            for (size_t ri = 0; ri < lines.size(); ++ri) {
+                if (row_drop[ri]) continue;
+                grid[ri].erase(grid[ri].begin());
             }
+            hcols.erase(hcols.begin());
+            bounds.erase(bounds.begin() + 1);
+            --n_cols_eff;
         }
-        if (best_c < 0 || best_d > tol || col_map[static_cast<size_t>(best_c)] < 0) continue;
-        auto &slot = cell_of[static_cast<size_t>(best_r)]
-                            [static_cast<size_t>(col_map[static_cast<size_t>(best_c)])];
-        if (slot == nullptr) slot = it;
     }
 
-    rows->assign(lines.size(), std::vector<std::string>(n_active));
-    for (size_t ri = 0; ri < lines.size(); ++ri) {
-        for (int ci = 0; ci < n_active; ++ci) {
-            const table::DetRecItem *it = cell_of[ri][static_cast<size_t>(ci)];
-            if (!it) continue;
-            (*rows)[ri][static_cast<size_t>(ci)] = it->text;
-            CellInfo c;
-            c.row = static_cast<int>(ri);
-            c.col = ci;
-            c.text = it->text;
-            c.bbox = {it->x0, it->y0, it->x1, it->y0, it->x1, it->y1, it->x0, it->y1};
-            cells->push_back(std::move(c));
+    // ---- 6. 数字列空格清理：纯数字/符号串去掉识别引入的空格 ----
+    auto CleanNumeric = [](const std::string &s) {
+        bool all_num = !s.empty();
+        bool has_digit = false;
+        for (const unsigned char c : s) {
+            if (c >= '0' && c <= '9') has_digit = true;
+            else if (c != '.' && c != ',' && c != ' ' && c != '-' && c != '+' && c != '%' &&
+                     c != '(' && c != ')' && c != '/' && c != ':')
+                all_num = false;
         }
+        if (!all_num || !has_digit) return s;
+        std::string t;
+        for (const char c : s)
+            if (c != ' ') t += c;
+        return t;
+    };
+
+    // ---- 7. 输出：跳过 UI 行与空行；单块宽行（跨全表标题）合并为 colspan=n_cols ----
+    int out_r = 0;
+    for (size_t ri = 0; ri < lines.size(); ++ri) {
+        if (row_drop[ri]) continue;
+        int non_empty = 0;
+        const table::DetRecItem *only = nullptr;
+        for (const auto *it : grid[ri])
+            if (it) {
+                ++non_empty;
+                only = it;
+            }
+        if (non_empty == 0) continue;
+        // 单块宽行或居中单块行（跨全表标题，如"资产负债表"）→ 合并整行
+        bool centered_title = false;
+        if (non_empty == 1 && only != nullptr) {
+            const float cx = (only->x0 + only->x1) / 2.0f;
+            centered_title = std::fabs(cx - img_w / 2.0f) < 0.10f * static_cast<float>(img_w);
+        }
+        const bool wide_title =
+            non_empty == 1 && only != nullptr &&
+            ((only->x1 - only->x0) > 0.5f * static_cast<float>(img_w) || centered_title);
+        std::vector<std::string> row(static_cast<size_t>(n_cols_eff));
+        if (wide_title) {
+            const std::string txt = CleanNumeric(only->text);
+            row[0] = txt;
+            CellInfo c;
+            c.row = out_r;
+            c.col = 0;
+            c.colspan = n_cols_eff;
+            c.text = txt;
+            c.bbox = {only->x0, only->y0, only->x1, only->y0, only->x1, only->y1, only->x0, only->y1};
+            cells->push_back(std::move(c));
+        } else {
+            for (int ci = 0; ci < n_cols_eff; ++ci) {
+                const table::DetRecItem *it = grid[ri][static_cast<size_t>(ci)];
+                if (!it) continue;
+                const std::string txt = CleanNumeric(it->text);
+                row[static_cast<size_t>(ci)] = txt;
+                CellInfo c;
+                c.row = out_r;
+                c.col = ci;
+                c.text = txt;
+                c.bbox = {it->x0, it->y0, it->x1, it->y0, it->x1, it->y1, it->x0, it->y1};
+                cells->push_back(std::move(c));
+            }
+        }
+        rows->push_back(std::move(row));
+        ++out_r;
     }
-    *n_cols = n_active;
+    if (rows->size() < 2) return false;
+    *n_cols = n_cols_eff;
     return true;
 }
 
