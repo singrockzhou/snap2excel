@@ -56,4 +56,28 @@ export class OcrService {
     }
     return ocrNative.exportTable(localPath, modelDir, format, context.cacheDir);
   }
+
+  /**
+   * 多图合并导出为一个 PDF（P5c 清单7）：每张图一页。
+   * 相册 URI 逐张拷贝到沙箱（table_input_<序号>.img，避免同名覆盖）。
+   */
+  static async exportMultiPdf(imageUris: string[], context: common.UIAbilityContext): Promise<string> {
+    const modelDir: string = await ModelManager.ensureModels(context);
+    const locals: string[] = [];
+    for (let i = 0; i < imageUris.length; i++) {
+      const uri: string = imageUris[i];
+      if (uri.startsWith('file://media/') || uri.startsWith('photo://')) {
+        const src = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+        const dst = `${context.cacheDir}/table_input_${i}.img`;
+        fileIo.copyFileSync(src.fd, dst);
+        fileIo.closeSync(src.fd);
+        locals.push(dst);
+      } else if (uri.startsWith('file://')) {
+        locals.push(uri.substring('file://'.length));
+      } else {
+        locals.push(uri);
+      }
+    }
+    return ocrNative.exportMultiPdf(locals, modelDir, context.cacheDir);
+  }
 }

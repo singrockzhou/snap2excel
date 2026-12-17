@@ -1,6 +1,6 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { common } from '@kit.AbilityKit';
-import { fileIo, DocumentViewPicker, DocumentSaveOptions } from '@kit.CoreFileKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OcrService } from '../services/OcrService';
 import { TableResult } from '../viewmodel/TableResult';
@@ -10,118 +10,185 @@ const TAG: string = 'Snap2Excel';
 @Entry
 @Component
 struct Index {
-  @State imagePath: string = '';
+  @State imageUris: string[] = [];  // 多选（清单7：>1 张可导出合并 PDF）
+  @State imagePath: string = '';    // 预览与单图导出用（第一张）
   @State result: TableResult | null = null;
   @State running: boolean = false;
-  @State message: string = '选择一张表格截图或照片开始';
+  @State message: string = '选择一张或多张表格截图开始';
+  @State isWide: boolean = false;   // PC 宽窗双栏布局（清单5）
 
   private picker = new photoAccessHelper.PhotoViewPicker();
 
-  build() {
-    // PC（2in1/平板）宽窗适配：内容列最大 760vp、水平居中；手机上仍占满全宽
-    Column() {
-      Column({ space: 12 }) {
-        Text('Snap2Excel')
-          .fontSize(24)
-          .fontWeight(FontWeight.Bold)
-          .alignSelf(ItemAlign.Start)
-        Text('离线表格识别 · 转Excel / Word / PDF')
-          .fontSize(13)
-          .fontColor('#888888')
-          .alignSelf(ItemAlign.Start)
+  aboutToAppear(): void {
+    // 清单9：清理上次运行遗留在 cacheDir 的导出临时文件
+    this.cleanExportTmp();
+  }
 
-        // 图片预览区
-        Column() {
-          if (this.imagePath !== '') {
-            Image(this.imagePath.startsWith('file://') ? this.imagePath : `file://${this.imagePath}`)
-              .objectFit(ImageFit.Contain)
-              .width('100%')
-              .height(200)
-          } else {
-            Text('尚未选择图片')
-              .fontColor('#999999')
-              .fontSize(14)
-          }
-        }
-        .width('100%')
-        .height(220)
-        .backgroundColor('#F5F5F5')
-        .borderRadius(12)
-        .justifyContent(FlexAlign.Center)
-
-        Row({ space: 12 }) {
-          Button('选择图片')
-            .layoutWeight(1)
-            .onClick(() => this.pickImage())
-          Button(this.running ? '识别中…' : '开始识别')
-            .layoutWeight(1)
-            .enabled(this.imagePath !== '' && !this.running)
-            .onClick(() => this.runRecognize())
-        }
-        .width('100%')
-
-        Button(this.running ? '自测中…' : '内置测试图识别（真机自测）')
-          .width('100%')
-          .backgroundColor('#4A90D9')
-          .enabled(!this.running)
-          .onClick(() => this.runBuiltinTest())
-
-        Text(this.message)
-          .fontSize(13)
-          .fontColor('#666666')
-          .alignSelf(ItemAlign.Start)
-
-        // 结果表格预览 + 导出
-        if (this.result !== null) {
-          Scroll() {
-            Column({ space: 4 }) {
-              ForEach(this.result.rows, (row: string[], rowIndex: number) => {
-                Row() {
-                  ForEach(row, (cell: string, colIndex: number) => {
-                    Text(cell === '' ? ' ' : cell)
-                      .fontSize(12)
-                      .padding(6)
-                      .border({ width: 0.5, color: '#DDDDDD' })
-                      .constraintSize({ maxWidth: 120 })
-                      .backgroundColor(rowIndex === 0 ? '#EFF3FF' : Color.White)
-                  }, (cell: string, cIdx: number) => `${rowIndex}-${cIdx}-${cell}`)
-                }
-                .alignItems(VerticalAlign.Center)
-              }, (row: string[], rIdx: number) => `row-${rIdx}`)
-            }
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .width('100%')
-          .layoutWeight(1)
-          .borderRadius(12)
-          .backgroundColor(Color.White)
-
-          Row({ space: 8 }) {
-            Button('导出 XLSX')
-              .layoutWeight(1)
-              .backgroundColor('#3CAF3C')
-              .onClick(() => this.exportAs('xlsx', 'XLSX 表格'))
-            Button('导出 Word')
-              .layoutWeight(1)
-              .backgroundColor('#4A90D9')
-              .onClick(() => this.exportAs('docx', 'Word 文档'))
-            Button('导出 PDF')
-              .layoutWeight(1)
-              .backgroundColor('#D9534F')
-              .onClick(() => this.exportAs('pdf', 'PDF 文档'))
-          }
-          .width('100%')
-        }
+  /** 删除 cacheDir 下的导出临时文件（清单9）。name 缺省清理全部产物。 */
+  private cleanExportTmp(name?: string): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const names: string[] = name !== undefined ? [name]
+      : ['table_export.xlsx', 'table_export.docx', 'table_export.pdf', 'table_export_multi.pdf'];
+    for (const n of names) {
+      try {
+        fileIo.unlinkSync(`${ctx.cacheDir}/${n}`);
+      } catch (e) {
+        // 不存在则忽略
       }
-      .constraintSize({ maxWidth: 760 })
-      .width('100%')
-      .height('100%')
-      .padding(16)
+    }
+  }
+
+  build() {
+    Column() {
+      if (this.isWide) {
+        // PC（2in1）宽窗双栏（清单5）：左操作流、右结果与导出
+        Row({ space: 24 }) {
+          Column({ space: 12 }) {
+            this.LeftPanel()
+          }
+          .layoutWeight(1)
+          .height('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: 12 }) {
+            this.RightPanel()
+          }
+          .layoutWeight(1)
+          .height('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .height('100%')
+        .alignItems(VerticalAlign.Top)
+      } else {
+        Column({ space: 12 }) {
+          this.LeftPanel()
+          this.RightPanel()
+        }
+        .constraintSize({ maxWidth: 760 })
+        .width('100%')
+        .height('100%')
+      }
     }
     .width('100%')
     .height('100%')
     .backgroundColor('#FAFAFA')
     .alignItems(HorizontalAlign.Center)
+    .padding(16)
+    .onAreaChange((_old: Area, now: Area) => {
+      const w: number = typeof now.width === 'number' ? now.width : Number(now.width);
+      this.isWide = w > 700;
+    })
+  }
+
+  @Builder
+  LeftPanel() {
+    Text('Snap2Excel')
+      .fontSize(24)
+      .fontWeight(FontWeight.Bold)
+    Text(this.imageUris.length > 1
+      ? '离线表格识别 · 转Excel / Word / PDF（已选 2 张以上可合并导出 PDF）'
+      : '离线表格识别 · 转Excel / Word / PDF')
+      .fontSize(13)
+      .fontColor('#888888')
+
+    // 图片预览区
+    Column() {
+      if (this.imagePath !== '') {
+        Image(this.imagePath.startsWith('file://') ? this.imagePath : `file://${this.imagePath}`)
+          .objectFit(ImageFit.Contain)
+          .width('100%')
+          .height(200)
+        if (this.imageUris.length > 1) {
+          Text(`共 ${this.imageUris.length} 张（预览第 1 张）`)
+            .fontSize(12)
+            .fontColor('#888888')
+        }
+      } else {
+        Text('尚未选择图片')
+          .fontColor('#999999')
+          .fontSize(14)
+      }
+    }
+    .width('100%')
+    .height(220)
+    .backgroundColor('#F5F5F5')
+    .borderRadius(12)
+    .justifyContent(FlexAlign.Center)
+
+    Row({ space: 12 }) {
+      Button('选择图片')
+        .layoutWeight(1)
+        .onClick(() => this.pickImage())
+      Button(this.running ? '识别中…' : '开始识别')
+        .layoutWeight(1)
+        .enabled(this.imagePath !== '' && !this.running)
+        .onClick(() => this.runRecognize())
+    }
+    .width('100%')
+
+    Button(this.running ? '自测中…' : '内置测试图识别（真机自测）')
+      .width('100%')
+      .backgroundColor('#4A90D9')
+      .enabled(!this.running)
+      .onClick(() => this.runBuiltinTest())
+
+    Text(this.message)
+      .fontSize(13)
+      .fontColor('#666666')
+  }
+
+  @Builder
+  RightPanel() {
+    if (this.result !== null) {
+      // 结果表格预览 + 导出
+      Scroll() {
+        Column({ space: 4 }) {
+          ForEach(this.result.rows, (row: string[], rowIndex: number) => {
+            Row() {
+              ForEach(row, (cell: string, colIndex: number) => {
+                Text(cell === '' ? ' ' : cell)
+                  .fontSize(12)
+                  .padding(6)
+                  .border({ width: 0.5, color: '#DDDDDD' })
+                  .constraintSize({ maxWidth: 120 })
+                  .backgroundColor(rowIndex === 0 ? '#EFF3FF' : Color.White)
+              }, (cell: string, cIdx: number) => `${rowIndex}-${cIdx}-${cell}`)
+            }
+            .alignItems(VerticalAlign.Center)
+          }, (row: string[], rIdx: number) => `row-${rIdx}`)
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .width('100%')
+      .layoutWeight(1)
+      .borderRadius(12)
+      .backgroundColor(Color.White)
+
+      Row({ space: 8 }) {
+        Button('导出 XLSX')
+          .layoutWeight(1)
+          .backgroundColor('#3CAF3C')
+          .onClick(() => this.exportAs('xlsx', 'XLSX 表格'))
+        Button('导出 Word')
+          .layoutWeight(1)
+          .backgroundColor('#4A90D9')
+          .onClick(() => this.exportAs('docx', 'Word 文档'))
+        Button('导出 PDF')
+          .layoutWeight(1)
+          .backgroundColor('#D9534F')
+          .onClick(() => this.exportAs('pdf', 'PDF 文档'))
+      }
+      .width('100%')
+
+      if (this.imageUris.length > 1) {
+        Button(`导出合并 PDF（${this.imageUris.length} 张）`)
+          .width('100%')
+          .backgroundColor('#8E5BD9')
+          .enabled(!this.running)
+          .onClick(() => this.exportMulti())
+      }
+    }
   }
 
   private async runBuiltinTest(): Promise<void> {
@@ -146,59 +213,96 @@ struct Index {
     }
   }
 
+  /** 多选图片（清单7）：maxSelectNumber=9；>1 张时可逐张识别并导出合并 PDF。 */
   private pickImage(): void {
-    this.picker.select(new photoAccessHelper.PhotoSelectOptions()).then((res: photoAccessHelper.PhotoSelectResult) => {
+    const opts = new photoAccessHelper.PhotoSelectOptions();
+    opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+    opts.maxSelectNumber = 9;
+    this.picker.select(opts).then((res: photoAccessHelper.PhotoSelectResult) => {
       if (res.photoUris.length > 0) {
-        // photoUris 形如 file://media/Photo/...，可直接传给 native 解码
+        // photoUris 形如 file://media/Photo/...，native 解码前由 OcrService 拷贝到沙箱
+        this.imageUris = res.photoUris;
         this.imagePath = res.photoUris[0];
         this.result = null;
-        this.message = '已选择图片，点击“开始识别”';
+        this.message = res.photoUris.length > 1
+          ? `已选择 ${res.photoUris.length} 张图片，点击"开始识别"（逐张识别）`
+          : '已选择图片，点击"开始识别"';
       }
     }).catch((err: Error) => {
       this.message = `选择图片失败：${err.message}`;
     });
   }
 
+  /** 逐张识别全部所选图片（结果进 native 缓存，导出零重复识别）。 */
   private runRecognize(): void {
+    const uris: string[] = this.imageUris.length > 0
+      ? this.imageUris
+      : (this.imagePath !== '' ? [this.imagePath] : []);
+    if (uris.length === 0 || this.running) return;
     this.running = true;
-    this.message = '识别中…（首次需初始化模型，约 1~2 秒）';
-    OcrService.recognize(this.imagePath, getContext(this) as common.UIAbilityContext)
-      .then((res: TableResult) => {
-        this.result = res;
-        this.message = `完成：${res.rowCount} 行 × ${res.colCount} 列，耗时 ${res.costMs} ms（引擎：${res.engine}）`;
-      })
-      .catch((err: Error) => {
-        this.message = `识别失败：${err.message}`;
-      })
-      .finally(() => {
-        this.running = false;
-      });
+    const ctx = getContext(this) as common.UIAbilityContext;
+    let idx = 0;
+    const step = (): void => {
+      this.message = uris.length > 1 ? `识别中（${idx + 1}/${uris.length}）…` : '识别中…（首次需初始化模型，约 1~2 秒）';
+      OcrService.recognize(uris[idx], ctx)
+        .then((res: TableResult) => {
+          if (idx === 0) this.result = res; // 预览展示第一张
+          idx++;
+          if (idx < uris.length) {
+            step();
+          } else {
+            const first: TableResult = this.result as TableResult;
+            this.message = uris.length > 1
+              ? `完成：已识别 ${uris.length} 张（预览为第 1 张：${first.rowCount} 行 × ${first.colCount} 列）`
+              : `完成：${first.rowCount} 行 × ${first.colCount} 列，耗时 ${first.costMs} ms（引擎：${first.engine}）`;
+            this.running = false;
+          }
+        })
+        .catch((err: Error) => {
+          const msg: string = typeof err === 'string' ? err
+            : err instanceof Error ? err.message
+            : (err && typeof (err as ESObject).message === 'string') ? (err as ESObject).message as string
+            : String(err);
+          this.message = `识别失败（第 ${idx + 1} 张）：${msg}`;
+          this.running = false;
+        });
+    };
+    step();
   }
 
-  /** 导出（P5）：native 生成文件 → DocumentViewPicker 让用户选择保存位置。 */
+  /** native 生成文件后弹出系统"保存文档"面板另存（P5 流程）。 */
+  private saveViaPicker(tmpPath: string, format: string, label: string): Promise<void> {
+    const docPicker = new picker.DocumentViewPicker();
+    const opts = new picker.DocumentSaveOptions();
+    opts.newFileNames = [`snap2excel_${Date.now()}.${format}`];
+    return docPicker.save(opts).then((uris: string[]) => {
+      const tmpName: string = tmpPath.substring(tmpPath.lastIndexOf('/') + 1);
+      if (!uris || uris.length === 0) {
+        // 清单9：取消保存 → 删除临时文件，不留垃圾
+        this.cleanExportTmp(tmpName);
+        this.message = `${label} 已取消保存，临时文件已清理`;
+        return;
+      }
+      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      fileIo.copyFileSync(tmpPath, file.fd);
+      fileIo.closeSync(file.fd);
+      // 保存成功同样清理临时文件（清单9）
+      this.cleanExportTmp(tmpName);
+      this.message = `${label} 已保存成功 ✓`;
+      hilog.info(0x0000, TAG, 'export saved: %{public}s', uris[0]);
+    });
+  }
+
+  /** 导出单图（P5）：结果命中 native 缓存即时生成，未命中约 1~2 秒。 */
   private exportAs(format: string, label: string): void {
     if (this.imagePath === '' || this.running) return;
     this.running = true;
-    this.message = `正在生成 ${label}…（含重新识别，约 1~2 秒）`;
+    this.message = `正在生成 ${label}…`;
     const ctx = getContext(this) as common.UIAbilityContext;
     OcrService.exportFile(this.imagePath, format, ctx)
       .then((tmpPath: string) => {
         hilog.info(0x0000, TAG, 'export generated: %{public}s', tmpPath);
-        // 弹出系统"保存文档"面板，由用户选择保存位置与文件名
-        const docPicker = new DocumentViewPicker();
-        const opts = new DocumentSaveOptions();
-        opts.newFileNames = [`snap2excel_${Date.now()}.${format}`];
-        return docPicker.save(opts).then((uris: string[]) => {
-          if (!uris || uris.length === 0) {
-            this.message = `${label} 已生成（未选择保存位置）：${tmpPath}`;
-            return;
-          }
-          const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-          fileIo.copyFileSync(tmpPath, file.fd);
-          fileIo.closeSync(file.fd);
-          this.message = `${label} 已保存成功 ✓`;
-          hilog.info(0x0000, TAG, 'export saved: %{public}s', uris[0]);
-        });
+        return this.saveViaPicker(tmpPath, format, label);
       })
       .catch((err: Error) => {
         const msg: string = typeof err === 'string' ? err
@@ -207,6 +311,31 @@ struct Index {
           : String(err);
         this.message = `${label} 导出失败：${msg}`;
         hilog.error(0x0000, TAG, 'export failed: %{public}s', msg);
+      })
+      .finally(() => {
+        this.running = false;
+      });
+  }
+
+  /** 多图合并导出为一个 PDF（清单7）：每张图一页。 */
+  private exportMulti(): void {
+    if (this.imageUris.length < 2 || this.running) return;
+    this.running = true;
+    const label = `合并 PDF（${this.imageUris.length} 张）`;
+    this.message = `正在生成 ${label}…`;
+    const ctx = getContext(this) as common.UIAbilityContext;
+    OcrService.exportMultiPdf(this.imageUris, ctx)
+      .then((tmpPath: string) => {
+        hilog.info(0x0000, TAG, 'multi export generated: %{public}s', tmpPath);
+        return this.saveViaPicker(tmpPath, 'pdf', label);
+      })
+      .catch((err: Error) => {
+        const msg: string = typeof err === 'string' ? err
+          : err instanceof Error ? err.message
+          : (err && typeof (err as ESObject).message === 'string') ? (err as ESObject).message as string
+          : String(err);
+        this.message = `${label} 导出失败：${msg}`;
+        hilog.error(0x0000, TAG, 'multi export failed: %{public}s', msg);
       })
       .finally(() => {
         this.running = false;

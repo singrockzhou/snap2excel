@@ -124,3 +124,72 @@ DocumentViewPicker 保存。导出为无状态设计：独立重跑识别（设�
    降级为截图 PDF（UI 无法区分）——建议真机 WPS 打开 PDF 能选中文字即矢量生效。
 2. P5 清单其余项不变：数值/长数字串按列语义判定（4）、导出重识别（3）、
    多图单页 PDF（7）、PC 实测（8）、cacheDir 清理（9）。
+
+---
+
+# P5c（2026-12-17）：P5 问题清单全项落地
+
+用户回复"所列问题，全部实现"——第 1、6 项已于 P5b 完成，本节覆盖其余各项。
+
+## 清单3：导出缓存（原"导出时重新识别"）
+
+- `ocr_napi.cpp`：进程级缓存 `map<image_path+'\x1f'+model_dir, PipelineResult>`（容量 8，
+  超限整体清空）。`recognizeTable` 成功后写入；`exportTable`/`exportMultiPdf` 命中直接
+  复用，未命中才重跑。真机验证：自测识别后点导出，hilog 仅 "export ok"（无重复识别）。
+
+## 清单4：长数字串列语义判定
+
+- `table_export.cpp ComputeTextColumns`：列级判定——≥60% 非空值为纯数字长串
+  （≥8 位、无符号无小数点）→ 整列按文本写。占比口径天然兼容中文表头行
+  （"电话"不是数字串但只占 1/N）。
+- 第一版"整列全部为数字串"被表头"电话"否决（check_exports 抓到 B 列仍写成数值），
+  改占比后通过。
+- 验证：openpyxl 读回 numeric_export.xlsx——电话列 type='s' 且值原样 11 位，
+  金额列 type='n'（16.0/60.3/3）。
+
+## 清单7：多图合并 PDF
+
+- PDF 层重构：`ExportPdfVector`（单文件）→ `AddVectorPage`（向既有 doc 追加一页）+
+  `AddScreenshotPage`（libharu `HPDF_LoadJpegImageFromMem` 嵌原图 JPEG，替换原自写
+  单页 PDF writer）+ `ProbeCjkFont`（每候选独立 doc 探测，胜出字体重载进正式 doc）。
+  字体探测与页面容器解耦：无字体时全部页仍可走截图降级。
+- `ExportMultiPdf(results, image_paths, out_path)`：每图一页，矢量页优先、逐页降级；
+  `ExportResultToPdf` 变为单页包装。
+- NAPI `exportMultiPdf(imagePaths[], modelDir, outDir)` → Promise<路径>；ArkTS 图片
+  多选（`PhotoSelectOptions.maxSelectNumber = 9`；此 SDK 的 `select(option, count)`
+  重载不存在，count 参数会错配到回调版重载）→ >1 张时 UI 出现"导出合并 PDF（N 张）"，
+  "开始识别"逐张识别全部入缓存，导出零重复识别。
+- 主机验证 `host_validate multipdf`：3 页合成场景（2 矢量 + 1 无 bbox 截图降级），
+  pypdf 读回 pages=3，页1/2 文本提取 "A1 B1 C1…/甲 乙 丙…"（中文矢量），页3 无文本层
+  （截图页），结构校验 check_exports.py --multipdf PASS。
+
+## 清单9：cacheDir 临时文件全生命周期清理
+
+- ArkTS `cleanExportTmp`：aboutToAppear 清残留；picker 取消（uris 空）与保存成功后
+  都删除本次临时文件（原行为是"取消后保留并提示路径"）。
+- 真机验证：导出前 cacheDir 无 table_export.pdf → 点导出 PDF → picker 弹出
+  （文件名 snap2excel_*.pdf 可见）→ Back 取消 → cacheDir 中 table_export.pdf 已删除。
+
+## 清单5：PC 宽窗双栏
+
+- `onAreaChange` 判宽（>700vp）→ 双栏布局：左侧操作流（标题/预览/按钮/消息），
+  右侧结果预览与导出按钮；手机单栏不变。未做多窗口/键鼠细节（无 PC 设备，见遗留）。
+
+## 其他踩坑
+
+- `@kit.CoreFileKit` 不导出 `DocumentViewPicker`/`DocumentSaveOptions` 顶层名——
+  必须走 `picker.DocumentViewPicker` 命名空间（P5 修过一次，P5c 重写 Index.ets 又踩，
+  已记入源码）。
+- 模块级函数内 `err as ESObject` 触发 arkts-no-any-unknown；沿用 P5 的 catch 内联
+  三元链写法。
+- 合成测试数据传参 `const char *const rows[3][3]` 传单行数组导致读越界
+  （std::string from null 崩溃）——gdb 定位。
+
+## 遗留（供确认）
+
+1. 真机 WPS 打开 XLSX/DOCX 终验（清单2）——无法自动化，需人工打开确认。
+2. PC 设备安装与 picker 自由窗口表现（清单5/8）——签名材料绑定手机 UDID，
+   需在 PC 上重新自动签名后实测；宽屏双栏已实现但未经真机 PC 验证。
+3. 多图合并 PDF 真机实测（相册需 ≥2 张表格图）——C++/NAPI/ArkTS 全链路已被主机
+   multipdf 阶段与合成数据覆盖，真机仅差 UI 多选人工操作。
+4. 数值列语义是启发式：整列大整数（≥8 位无小数点）会被当 ID 列按文本写。

@@ -351,6 +351,88 @@ int StageMergeExport(const std::string &dir) {
     return rc;
 }
 
+// P5c 清单4：长数字串列语义验证——合成含手机号列 + 金额列的 3×3 结果 → xlsx，
+//   期望手机号列按文本写（t="inlineStr"）、金额列保持数值（结构校验在 check_exports.py --numeric）
+int StageNumericExport(const std::string &dir) {
+    pipeline::PipelineResult res;
+    res.cols = 3;
+    res.rows = {
+        {"姓名", "电话", "金额"},
+        {"张三", "13812345678", "16.00"},
+        {"李四", "13998765432", "60.30"},
+        {"王五", "13711112222", "3"},
+    };
+    const std::string outdir = JoinPath(dir, "export_test");
+#ifdef _WIN32
+    _mkdir(outdir.c_str());
+#else
+    mkdir(outdir.c_str(), 0755);
+#endif
+    const std::string out = JoinPath(outdir, "numeric_export.xlsx");
+    std::string err;
+    if (!pipeline::ExportResultToFile(res, "xlsx", out, &err)) {
+        std::printf("[numeric] FAIL: %s\n", err.c_str());
+        return 1;
+    }
+    std::printf("[numeric] PASS（写入 %s，校验: python tools/p5/check_exports.py --numeric）\n", out.c_str());
+    return 0;
+}
+
+// P5c 清单7：多图合并 PDF——3 个合成结果（2 页矢量 + 1 页无 bbox 降级截图）→ 单文件多页，
+//   页数与文本校验在 check_exports.py --multipdf
+int StageMultiPdf(const std::string &dir) {
+    auto box = [](float x0, float y0, float w, float h) {
+        return std::vector<float>{x0, y0, x0 + w, y0, x0 + w, y0 + h, x0, y0 + h};
+    };
+    const float cw = 120, ch = 36, ox = 20, oy = 15;
+    auto MakeResult = [&](const char *const rows[3][3], bool with_cells) {
+        pipeline::PipelineResult res;
+        res.cols = 3;
+        for (int r = 0; r < 3; ++r)
+            res.rows.push_back({rows[r][0], rows[r][1], rows[r][2]});
+        if (with_cells) {
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    res.cells.push_back({r, c, 1, 1, res.rows[r][c],
+                                         box(ox + c * cw, oy + r * ch, cw, ch)});
+        }
+        return res;
+    };
+    const char *const t1[3][3] = {{"A1", "B1", "C1"}, {"A2", "B2", "C2"}, {"A3", "B3", "C3"}};
+    const char *const t2[3][3] = {{"甲", "乙", "丙"}, {"丁", "戊", "己"}, {"庚", "辛", "壬"}};
+    const char *const t3[3][3] = {{"X", "Y", "Z"}, {"X2", "Y2", "Z2"}, {"X3", "Y3", "Z3"}};
+    std::vector<pipeline::PipelineResult> results;
+    results.push_back(MakeResult(t1, true));
+    results.push_back(MakeResult(t2, true));
+    results.push_back(MakeResult(t3, false)); // 无 bbox → 截图页降级（需真实图片）
+
+    // images 与页一一对应：前两页矢量成功不碰图（传空串），第 3 页降级截图需要真实图片
+    std::vector<std::string> images = {"", "", JoinPath(dir, "test_table.png")};
+    const std::string outdir = JoinPath(dir, "export_test");
+#ifdef _WIN32
+    _mkdir(outdir.c_str());
+#else
+    mkdir(outdir.c_str(), 0755);
+#endif
+    const std::string out = JoinPath(outdir, "multi_export.pdf");
+    std::string err;
+    if (!pipeline::ExportMultiPdf(results, images, out, &err)) {
+        std::printf("[multipdf] FAIL: %s\n", err.c_str());
+        return 1;
+    }
+    FILE *fp = std::fopen(out.c_str(), "rb");
+    if (!fp) {
+        std::printf("[multipdf] FAIL: 文件不存在\n");
+        return 1;
+    }
+    std::fseek(fp, 0, SEEK_END);
+    const long sz = std::ftell(fp);
+    std::fclose(fp);
+    std::printf("[multipdf] PASS: %ld bytes 3 页（2 矢量 + 1 截图降级），校验: python tools/p5/check_exports.py --multipdf\n",
+                sz);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -375,6 +457,8 @@ int main(int argc, char **argv) {
     if (s == "e2e" || s == "all") rc |= StageE2E(dir);
     if (s == "export" || s == "all") rc |= StageExport(dir);
     if (s == "merge" || s == "all") rc |= StageMergeExport(dir);
+    if (s == "numeric" || s == "p5c" || s == "all") rc |= StageNumericExport(dir);
+    if (s == "multipdf" || s == "p5c") rc |= StageMultiPdf(dir);
     std::printf("==== 总体: %s (rc=%d) ====\n", rc == 0 ? "PASS" : "FAIL", rc);
     return rc;
 }

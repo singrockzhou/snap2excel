@@ -19,6 +19,7 @@
 #include <cstring>
 #include <cmath>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace pipeline {
@@ -161,6 +162,34 @@ bool IsNumberCell(const std::string &s, double *val) {
     return true;
 }
 
+// 清单4：纯数字长串（无符号、无小数点、8 位以上）——手机号/单号/卡号类标识
+bool IsDigitRun(const std::string &s) {
+    if (s.size() < 8) return false;
+    for (char c : s)
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
+// 按列语义判定"文本列"：≥60% 非空值为纯数字长串（≥8 位）→ 视为 ID 列
+// （手机号/单号/卡号）整列按文本写，避免 Excel 科学计数法。中文表头
+// （如"电话/单号"）不是数字串但不参与否决——占比口径天然兼容表头行。
+// 金额列（带小数点或短整数）不受影响，保持数值语义。
+std::set<int> ComputeTextColumns(const PipelineResult &r) {
+    std::set<int> out;
+    for (int c = 0; c < r.cols; ++c) {
+        int n_value = 0, n_digits = 0;
+        for (const auto &row : r.rows) {
+            const std::string v =
+                c < static_cast<int>(row.size()) ? row[static_cast<size_t>(c)] : std::string();
+            if (v.empty()) continue;
+            ++n_value;
+            if (IsDigitRun(v)) ++n_digits;
+        }
+        if (n_value > 0 && n_digits * 100 >= n_value * 60) out.insert(c);
+    }
+    return out;
+}
+
 // ============================ 合并信息展开 ============================
 // 从锚点单元格列表构建 (row,col) → span 映射；同时标记覆盖类型：
 //   type 0 = 空位；1 = 同行被 colspan 覆盖（DOCX 中随锚点 gridSpan 隐去）；
@@ -219,6 +248,8 @@ bool ExportXlsx(const PipelineResult &r, const std::string &path, std::string *e
 
     const int n_cols = r.cols > 0 ? r.cols : 1;
     const size_t n_rows = r.rows.size() > 0 ? r.rows.size() : 1;
+    // 清单4：整列纯数字长串按文本写（列语义判定，见 ComputeTextColumns）
+    const std::set<int> text_cols = ComputeTextColumns(r);
     std::string sh = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
                      "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
                      "<dimension ref=\"A1:" + ColRef(n_cols) + std::to_string(n_rows) + "\"/><sheetData>";
@@ -229,7 +260,7 @@ bool ExportXlsx(const PipelineResult &r, const std::string &path, std::string *e
             // 稠密网格中被合并覆盖的位置为空串，天然跳过；合并语义由 mergeCells 表达
             const std::string ref = ColRef(static_cast<int>(ci) + 1) + std::to_string(ri + 1);
             double num = 0;
-            if (IsNumberCell(cell, &num)) {
+            if (text_cols.count(static_cast<int>(ci)) == 0 && IsNumberCell(cell, &num)) {
                 sh += "<c r=\"" + ref + "\"><v>" + cell + "</v></c>";
             } else if (!cell.empty()) {
                 sh += "<c r=\"" + ref + "\" t=\"inlineStr\"><is><t xml:space=\"preserve\">" +
@@ -407,52 +438,20 @@ std::string TruncateUtf8(const std::string &s, size_t max_chars) {
     return out;
 }
 
-/** 矢量还原：按锚点单元格 bbox 重绘表格 + 文本。
- *  成功返回 true；无 bbox / 无可用字体 / libharu 失败返回 false（调用方降级）。 */
-bool ExportPdfVector(const PipelineResult &r, const std::string &path, std::string *err) {
+/** 矢量页：按锚点单元格 bbox 重绘表格 + 文本，追加为 pdf 的一页。
+ *  返回页面；无 bbox（cells < 2 或尺寸非法）或无字体返回 nullptr（调用方降级为截图页）。 */
+HPDF_Page AddVectorPage(HPDF_Doc pdf, HPDF_Font font, const PipelineResult &r, std::string *err) {
     // ---- 前置检查：所有锚点都需要有效 bbox ----
-    if (r.cells.size() < 2) return false;
+    if (r.cells.size() < 2 || !font) return nullptr;
     float tx0 = 1e30f, ty0 = 1e30f, tx1 = -1e30f, ty1 = -1e30f;
     for (const CellInfo &c : r.cells) {
-        if (c.bbox.size() != 8) return false;
+        if (c.bbox.size() != 8) return nullptr;
         tx0 = std::min(tx0, Bx0(c.bbox));
         tx1 = std::max(tx1, Bx1(c.bbox));
         ty0 = std::min(ty0, By0(c.bbox));
         ty1 = std::max(ty1, By1(c.bbox));
     }
 
-    // ---- 字体：逐候选独立建 doc 尝试（libharu 的 doc 一旦出错即失效，
-    //      必须每候选新建；成功者保留该 doc 继续用）----
-    std::string haru_err;
-    std::string font_name;
-    HPDF_Doc pdf = nullptr;
-    for (const char *fp : kFontCandidates) {
-        haru_err.clear();
-        HPDF_Doc try_pdf = HPDF_New(&HaruError, &haru_err);
-        if (!try_pdf) continue;
-        HPDF_UseUTFEncodings(try_pdf);
-        const char *fn = HPDF_LoadTTFontFromFile(try_pdf, fp, HPDF_TRUE);
-        if (fn) {
-            font_name = fn;
-            pdf = try_pdf;
-            break;
-        }
-        HPDF_Free(try_pdf);
-    }
-    if (!pdf || font_name.empty()) {
-        if (pdf) HPDF_Free(pdf);
-        if (err && err->empty())
-            *err = "未找到可用中文字体" + (haru_err.empty() ? "" : "（" + haru_err + "）");
-        return false;
-    }
-    HPDF_Font font = HPDF_GetFont(pdf, font_name.c_str(), "UTF-8");
-    if (!font) {
-        HPDF_Free(pdf);
-        if (err && err->empty()) *err = "字体编码注册失败: " + font_name;
-        return false;
-    }
-
-    HPDF_SetInfoAttr(pdf, HPDF_INFO_TITLE, "Snap2Excel");
     HPDF_Page page = HPDF_AddPage(pdf);
     HPDF_Page_SetSize(page, HPDF_PAGE_SIZE_A4, HPDF_PAGE_PORTRAIT);
     const double pw = HPDF_Page_GetWidth(page);  // ≈595.28
@@ -531,25 +530,47 @@ bool ExportPdfVector(const PipelineResult &r, const std::string &path, std::stri
         HPDF_Page_EndText(page);
     }
 
-    HPDF_STATUS wrc = HPDF_SaveToFile(pdf, path.c_str());
-    HPDF_Free(pdf);
-    if (wrc != HPDF_OK) {
-        if (err) *err = "PDF 保存失败: " + haru_err;
-        return false;
-    }
-    return true;
+    return page;
 }
 
-// ============================ PDF（截图 JPEG 兜底，P5 原实现） ============================
+/** 字体探测：每候选独立 doc 尝试（libharu doc 出错即失效），胜出字体重载进
+ *  main_pdf 并返回字体句柄；全败返回 nullptr（调用方逐页降级为截图页）。 */
+HPDF_Font ProbeCjkFont(HPDF_Doc main_pdf, std::string *err) {
+    std::string winner, last_err;
+    for (const char *fp : kFontCandidates) {
+        last_err.clear();
+        HPDF_Doc probe = HPDF_New(&HaruError, &last_err);
+        if (!probe) continue;
+        HPDF_UseUTFEncodings(probe);
+        if (HPDF_LoadTTFontFromFile(probe, fp, HPDF_TRUE)) {
+            winner = fp;
+            HPDF_Free(probe);
+            break;
+        }
+        HPDF_Free(probe);
+    }
+    if (winner.empty()) {
+        if (err && err->empty())
+            *err = "未找到可用中文字体" + (last_err.empty() ? "" : "（" + last_err + "）");
+        return nullptr;
+    }
+    const char *fn = HPDF_LoadTTFontFromFile(main_pdf, winner.c_str(), HPDF_TRUE);
+    if (!fn) return nullptr;
+    return HPDF_GetFont(main_pdf, fn, "UTF-8");
+}
 
-bool ExportPdfScreenshot(const PipelineResult &r, const std::string &image_path,
-                         const std::string &path, std::string *err) {
-    (void)r;
+/** 截图页（降级，P5 行为）：原图 JPEG 嵌入 A4 页，追加为 pdf 的一页。
+ *  返回页面；图片缺失/解码失败/编码失败返回 nullptr。 */
+HPDF_Page AddScreenshotPage(HPDF_Doc pdf, const std::string &image_path, std::string *err) {
+    if (image_path.empty()) {
+        if (err && err->empty()) *err = "无原图可嵌入";
+        return nullptr;
+    }
     // 原图解码（BGR 口径与流水线一致）→ RGB → JPEG（内存）
     const imgproc::Image img = imgproc::LoadImageBGR(image_path);
     if (!img.ok()) {
-        if (err) *err = "图片解码失败: " + image_path;
-        return false;
+        if (err && err->empty()) *err = "图片解码失败: " + image_path;
+        return nullptr;
     }
     std::vector<uint8_t> rgb(img.data.size());
     for (size_t i = 0; i < img.data.size(); i += 3) {
@@ -557,63 +578,30 @@ bool ExportPdfScreenshot(const PipelineResult &r, const std::string &image_path,
         rgb[i + 1] = img.data[i + 1];
         rgb[i + 2] = img.data[i];
     }
-    std::string jpeg;
+    std::vector<uint8_t> jpeg;
     auto sink = [](void *ctx, void *data, int size) -> void {
-        static_cast<std::string *>(ctx)->append(static_cast<const char *>(data), size);
+        auto *v = static_cast<std::vector<uint8_t> *>(ctx);
+        v->insert(v->end(), static_cast<const uint8_t *>(data),
+                  static_cast<const uint8_t *>(data) + size);
     };
     if (!stbi_write_jpg_to_func(sink, &jpeg, img.w, img.h, 3, rgb.data(), 90) || jpeg.empty()) {
-        if (err) *err = "JPEG 编码失败";
-        return false;
+        if (err && err->empty()) *err = "JPEG 编码失败";
+        return nullptr;
     }
-
-    // A4: 595 x 842 pt，页边距 36pt
-    const double pw = 595, ph = 842, margin = 36;
-    double w = img.w, h = img.h;
-    double scale = std::min((pw - 2 * margin) / w, (ph - 2 * margin) / h);
-    const double dw = w * scale, dh = h * scale;
-    const double dx = (pw - dw) / 2, dy = ph - margin - dh;
-
-    std::string pdf;
-    pdf += "%PDF-1.4\n";
-    std::vector<uint32_t> offsets;
-    auto obj = [&](const std::string &body) {
-        offsets.push_back(static_cast<uint32_t>(pdf.size()));
-        pdf += std::to_string(offsets.size()) + " 0 obj\n" + body + "\nendobj\n";
-    };
-    std::string content =
-        "q\n" + std::to_string(dw).substr(0, 8) + " 0 0 " + std::to_string(dh).substr(0, 8) +
-        " " + std::to_string(dx).substr(0, 8) + " " + std::to_string(dy).substr(0, 8) +
-        " cm\n/Im1 Do\nQ\n";
-    obj("<< /Type /Catalog /Pages 2 0 R >>");
-    obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " +
-        std::to_string(pw).substr(0, 6) + " " + std::to_string(ph).substr(0, 6) +
-        "] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>");
-    obj("<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "endstream");
-    obj("<< /Type /XObject /Subtype /Image /Width " + std::to_string(img.w) +
-        " /Height " + std::to_string(img.h) +
-        " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " +
-        std::to_string(jpeg.size()) + " >>\nstream\n" + jpeg + "\nendstream");
-
-    const uint32_t xref = static_cast<uint32_t>(pdf.size());
-    pdf += "xref\n0 " + std::to_string(offsets.size() + 1) + "\n0000000000 65535 f \n";
-    char line[32];
-    for (uint32_t off : offsets) {
-        std::snprintf(line, sizeof(line), "%010u 00000 n \n", off);
-        pdf += line;
+    HPDF_Image image = HPDF_LoadJpegImageFromMem(pdf, jpeg.data(),
+                                                 static_cast<HPDF_UINT>(jpeg.size()));
+    if (!image) {
+        if (err && err->empty()) *err = "JPEG 载入 libharu 失败";
+        return nullptr;
     }
-    pdf += "trailer\n<< /Size " + std::to_string(offsets.size() + 1) +
-           " /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
-
-    FILE *f = std::fopen(path.c_str(), "wb");
-    if (!f) {
-        if (err) *err = "无法创建文件: " + path;
-        return false;
-    }
-    const bool ok = pdf.size() == std::fwrite(pdf.data(), 1, pdf.size(), f);
-    std::fclose(f);
-    if (!ok && err) *err = "写文件失败: " + path;
-    return ok;
+    HPDF_Page page = HPDF_AddPage(pdf);
+    HPDF_Page_SetSize(page, HPDF_PAGE_SIZE_A4, HPDF_PAGE_PORTRAIT);
+    const double pw = HPDF_Page_GetWidth(page), ph = HPDF_Page_GetHeight(page);
+    const double margin = 36;
+    const double scale = std::min((pw - 2 * margin) / img.w, (ph - 2 * margin) / img.h);
+    const double dw = img.w * scale, dh = img.h * scale;
+    HPDF_Page_DrawImage(page, image, (pw - dw) / 2, ph - margin - dh, dw, dh);
+    return page;
 }
 
 } // namespace
@@ -630,23 +618,53 @@ bool ExportResultToFile(const PipelineResult &result, const std::string &format,
     return false;
 }
 
-bool ExportResultToPdf(const PipelineResult &result, const std::string &image_path,
-                       const std::string &out_path, std::string *err) {
-    if (result.error.empty() && result.rows.empty()) {
+bool ExportMultiPdf(const std::vector<PipelineResult> &results,
+                    const std::vector<std::string> &image_paths,
+                    const std::string &out_path, std::string *err) {
+    if (results.empty()) {
         if (err) *err = "没有可导出的识别结果";
         return false;
     }
-    // 首选：矢量还原（中文矢量文本 + 按 bbox 重绘表格）
-    std::string vec_err;
-    if (ExportPdfVector(result, out_path, &vec_err)) return true;
-    // 降级：原截图 JPEG 嵌入 A4（P5 行为）
-    std::string shot_err;
-    if (ExportPdfScreenshot(result, image_path, out_path, &shot_err)) {
-        if (err && !vec_err.empty()) *err = "矢量 PDF 降级（" + vec_err + "），已用截图嵌入";
-        return true;
+    std::string haru_err;
+    HPDF_Doc pdf = HPDF_New(&HaruError, &haru_err);
+    if (!pdf) {
+        if (err) *err = "libharu 初始化失败" + (haru_err.empty() ? "" : "（" + haru_err + "）");
+        return false;
     }
-    if (err) *err = "矢量 PDF 失败（" + vec_err + "）；截图 PDF 失败（" + shot_err + "）";
-    return false;
+    HPDF_UseUTFEncodings(pdf);
+    HPDF_SetInfoAttr(pdf, HPDF_INFO_TITLE, "Snap2Excel");
+    // 字体只探测一次，多页共用（清单7）
+    HPDF_Font font = ProbeCjkFont(pdf, err);
+
+    for (size_t i = 0; i < results.size(); ++i) {
+        std::string perr;
+        // 逐页：首选矢量还原，无 bbox/无字体 → 截图页降级
+        HPDF_Page page = AddVectorPage(pdf, font, results[i], &perr);
+        if (!page) {
+            const std::string img = i < image_paths.size() ? image_paths[i] : std::string();
+            page = AddScreenshotPage(pdf, img, &perr);
+        }
+        if (!page) {
+            if (err && err->empty())
+                *err = "第 " + std::to_string(i + 1) + " 页生成失败" +
+                       (perr.empty() ? "" : "：" + perr);
+            HPDF_Free(pdf);
+            return false;
+        }
+    }
+    const HPDF_STATUS wrc = HPDF_SaveToFile(pdf, out_path.c_str());
+    HPDF_Free(pdf);
+    if (wrc != HPDF_OK) {
+        if (err) *err = "PDF 保存失败" + (haru_err.empty() ? "" : "（" + haru_err + "）");
+        return false;
+    }
+    return true;
+}
+
+bool ExportResultToPdf(const PipelineResult &result, const std::string &image_path,
+                       const std::string &out_path, std::string *err) {
+    return ExportMultiPdf(std::vector<PipelineResult>{result},
+                          std::vector<std::string>{image_path}, out_path, err);
 }
 
 } // namespace pipeline

@@ -85,7 +85,12 @@ namespace pipeline {
 /** 识别结果 → XLSX / DOCX 文件（format: "xlsx"|"docx"）。 */
 bool ExportResultToFile(const PipelineResult &result, const std::string &format,
                         const std::string &out_path, std::string *err = nullptr);
-/** 识别结果 + 原始截图 → PDF（截图以 JPEG 嵌入 A4 页）。 */
+/** 识别结果 + 原始截图 → PDF（矢量还原页优先，截图 JPEG 页逐页降级）。 */
 bool ExportResultToPdf(const PipelineResult &result, const std::string &image_path,
                        const std::string &out_path, std::string *err = nullptr);
+/** 多图合并 PDF（P5c）：每图一页，矢量还原页优先、截图页逐页降级；
+ *  image_paths 可短于 results，缺图页必须矢量成功。 */
+bool ExportMultiPdf(const std::vector<PipelineResult> &results,
+                    const std::vector<std::string> &image_paths,
+                    const std::string &out_path, std::string *err = nullptr);
 } // namespace pipeline

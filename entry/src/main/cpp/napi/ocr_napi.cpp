@@ -10,6 +10,7 @@
 #include "napi/native_api.h"
 #include <hilog/log.h>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -43,6 +44,26 @@ static void EnsureInit(const std::string &model_dir, std::string *err) {
     }
 }
 
+// ---- 识别结果缓存（P5c 清单3）：进程级常驻（按 image_path+modelDir 键， ----
+// 容量 8 环形清理）。导出命中缓存直接复用，省去约 1s 的重复识别；多图逐张
+// 识别后导出合并 PDF 时全部命中。
+static std::mutex g_cache_mutex;
+static std::map<std::string, pipeline::PipelineResult> g_cache;
+
+void CacheStore(const std::string &key, const pipeline::PipelineResult &r) {
+    std::lock_guard<std::mutex> lock(g_cache_mutex);
+    if (g_cache.size() >= 8) g_cache.clear(); // 简单容量控制：清空重来（8 张窗口足够 UI 场景）
+    g_cache[key] = r;
+}
+
+bool CacheLoad(const std::string &key, pipeline::PipelineResult *r) {
+    std::lock_guard<std::mutex> lock(g_cache_mutex);
+    auto it = g_cache.find(key);
+    if (it == g_cache.end() || it->second.rows.empty()) return false;
+    *r = it->second;
+    return true;
+}
+
 static std::string GetStr(napi_env env, napi_value v) {
     size_t len = 0;
     napi_get_value_string_utf8(env, v, nullptr, 0, &len);
@@ -73,6 +94,8 @@ static void ExecuteRecognize(napi_env env, void *data) {
     if (!g_init_ok) return;
     StripFileScheme(&ctx->image_path);
     ctx->result = g_pipeline.Recognize(ctx->image_path);
+    if (ctx->result.error.empty())
+        CacheStore(ctx->image_path + '\x1f' + ctx->model_dir, ctx->result);
     OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
                  "recognize done: rows=%zu cost=%lldms det=%.1f rec=%.1f table=%.1f",
                  ctx->result.rows.size(), ctx->result.costMs, ctx->result.detMs, ctx->result.recMs,
@@ -148,14 +171,14 @@ static napi_value RecognizeTable(napi_env env, napi_callback_info info) {
 
 static napi_value EngineVersion(napi_env env, napi_callback_info info) {
     napi_value v;
-    napi_create_string_utf8(env, "snap2excel-harmony 0.5.0 (pipeline: mslite det/rec/table + export xlsx/docx/pdf, P5)",
+    napi_create_string_utf8(env, "snap2excel-harmony 0.6.0 (pipeline: mslite det/rec/table + export xlsx/docx/pdf/multi-pdf + result cache, P5c)",
                             NAPI_AUTO_LENGTH, &v);
     return v;
 }
 
 // ---- 导出（P5）：exportTable(imagePath, modelDir, format, outDir) → Promise<string> ----
-// 流程：EnsureInit → Recognize → 按格式写 outDir/table_export.<ext>，resolve 返回完整文件路径。
-// 无状态设计（导出独立重跑识别）：设备端重识别约 1s，避免缓存一致性问题。
+// 流程：EnsureInit → 取识别结果（缓存命中直接复用，未命中才重跑识别）→
+//       按格式写 outDir/table_export.<ext>，resolve 返回完整文件路径。
 struct ExportContext {
     napi_deferred deferred;
     napi_async_work work = nullptr;
@@ -173,10 +196,16 @@ static void ExecuteExport(napi_env env, void *data) {
     EnsureInit(ctx->model_dir, &ctx->error);
     if (!g_init_ok) return;
     StripFileScheme(&ctx->image_path);
-    pipeline::PipelineResult result = g_pipeline.Recognize(ctx->image_path);
-    if (!result.error.empty()) {
-        ctx->error = result.error;
-        return;
+    // 清单3：优先取缓存（recognizeTable 成功后已存），未命中才重识别
+    const std::string cache_key = ctx->image_path + '\x1f' + ctx->model_dir;
+    pipeline::PipelineResult result;
+    if (!CacheLoad(cache_key, &result)) {
+        result = g_pipeline.Recognize(ctx->image_path);
+        if (!result.error.empty()) {
+            ctx->error = result.error;
+            return;
+        }
+        CacheStore(cache_key, result);
     }
     std::string ext = ctx->format == "pdf" ? "pdf" : (ctx->format == "docx" ? "docx" : "xlsx");
     ctx->out_file = ctx->out_dir + "/table_export." + ext;
@@ -239,6 +268,103 @@ static napi_value ExportTable(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+// ---- 多图合并 PDF（P5c 清单7）：exportMultiPdf(imagePaths[], modelDir, outDir) ----
+// 每张图一页：矢量还原页优先，无 bbox/无字体逐页降级截图页。识别同样走缓存。
+struct MultiExportContext {
+    napi_deferred deferred;
+    napi_async_work work = nullptr;
+    std::vector<std::string> image_paths;
+    std::string model_dir;
+    std::string out_dir;
+    std::string out_file;
+    size_t out_bytes = 0;
+    std::string error;
+};
+
+static void ExecuteMultiExport(napi_env env, void *data) {
+    auto *ctx = static_cast<MultiExportContext *>(data);
+    if (ctx->image_paths.empty()) {
+        ctx->error = "没有可导出的图片";
+        return;
+    }
+    EnsureInit(ctx->model_dir, &ctx->error);
+    if (!g_init_ok) return;
+    std::vector<pipeline::PipelineResult> results;
+    for (size_t i = 0; i < ctx->image_paths.size(); ++i) {
+        StripFileScheme(&ctx->image_paths[i]);
+        const std::string cache_key = ctx->image_paths[i] + '\x1f' + ctx->model_dir;
+        pipeline::PipelineResult result;
+        if (!CacheLoad(cache_key, &result)) {
+            result = g_pipeline.Recognize(ctx->image_paths[i]);
+            if (!result.error.empty()) {
+                ctx->error = "第 " + std::to_string(i + 1) + " 张识别失败: " + result.error;
+                return;
+            }
+            CacheStore(cache_key, result);
+        }
+        results.push_back(std::move(result));
+    }
+    ctx->out_file = ctx->out_dir + "/table_export_multi.pdf";
+    std::string err;
+    if (!pipeline::ExportMultiPdf(results, ctx->image_paths, ctx->out_file, &err)) {
+        ctx->error = err.empty() ? "合并 PDF 导出失败" : err;
+        return;
+    }
+    FILE *f = std::fopen(ctx->out_file.c_str(), "rb");
+    if (f) {
+        std::fseek(f, 0, SEEK_END);
+        ctx->out_bytes = static_cast<size_t>(std::ftell(f));
+        std::fclose(f);
+    }
+    OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG,
+                 "multi export ok: %{public}s (%zu bytes, %zu pages)",
+                 ctx->out_file.c_str(), ctx->out_bytes, results.size());
+}
+
+static void CompleteMultiExport(napi_env env, napi_status status, void *data) {
+    auto *ctx = static_cast<MultiExportContext *>(data);
+    if (!ctx->error.empty() || ctx->out_file.empty()) {
+        napi_value msg;
+        napi_create_string_utf8(env, ctx->error.c_str(), NAPI_AUTO_LENGTH, &msg);
+        napi_reject_deferred(env, ctx->deferred, msg);
+    } else {
+        napi_value path;
+        napi_create_string_utf8(env, ctx->out_file.c_str(), NAPI_AUTO_LENGTH, &path);
+        napi_resolve_deferred(env, ctx->deferred, path);
+    }
+    napi_delete_async_work(env, ctx->work);
+    delete ctx;
+}
+
+static napi_value ExportMultiPdfNapi(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3] = {nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc < 3) {
+        napi_throw_error(env, nullptr, "exportMultiPdf(imagePaths, modelDir, outDir) 需要三个参数");
+        return nullptr;
+    }
+    auto *ctx = new MultiExportContext();
+    ctx->model_dir = GetStr(env, args[1]);
+    ctx->out_dir = GetStr(env, args[2]);
+    // args[0]: string 数组
+    uint32_t n = 0;
+    napi_get_array_length(env, args[0], &n);
+    for (uint32_t i = 0; i < n; ++i) {
+        napi_value item;
+        if (napi_get_element(env, args[0], i, &item) == napi_ok)
+            ctx->image_paths.push_back(GetStr(env, item));
+    }
+
+    napi_value promise;
+    napi_create_promise(env, &ctx->deferred, &promise);
+    napi_value resource;
+    napi_create_string_utf8(env, "exportMultiPdf", NAPI_AUTO_LENGTH, &resource);
+    napi_create_async_work(env, nullptr, resource, ExecuteMultiExport, CompleteMultiExport, ctx, &ctx->work);
+    napi_queue_async_work(env, ctx->work);
+    return promise;
+}
+
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports) {
     // 与 Index.d.ts 对齐：导出名为 ocrNative 的对象，方法挂在其上
@@ -247,6 +373,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         {"recognizeTable", nullptr, RecognizeTable, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"exportTable", nullptr, ExportTable, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"exportMultiPdf", nullptr, ExportMultiPdfNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"engineVersion", nullptr, EngineVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, ocr, sizeof(desc) / sizeof(desc[0]), desc);

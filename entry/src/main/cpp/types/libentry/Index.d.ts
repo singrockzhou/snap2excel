@@ -19,6 +19,13 @@ export interface OcrNative {
    * @returns resolve 完整输出文件路径（outDir/table_export.<ext>）
    */
   exportTable(imagePath: string, modelDir: string, format: string, outDir: string): Promise<string>;
+  /**
+   * 多图合并导出为一个 PDF（P5c 清单7）：每张图一页，矢量还原页优先、
+   * 截图页逐页降级。识别结果命中进程缓存时直接复用。
+   * @param imagePaths 本地路径数组（相册 URI 需先拷贝到沙箱，见 OcrService）
+   * @returns resolve 完整输出文件路径（outDir/table_export_multi.pdf）
+   */
+  exportMultiPdf(imagePaths: Array<string>, modelDir: string, outDir: string): Promise<string>;
   /** 获取当前推理引擎版本信息（用于“关于”页） */
   engineVersion(): string;
 }

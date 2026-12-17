@@ -62,7 +62,8 @@ ArkTS (ArkUI) ──NAPI──> C++ 识别流水线 (NDK, arm64-v8a)
 | P4 ✅ | C++ 流水线接入鸿蒙 NDK：det/cls/rec + 表格全流水线纯 C++（无 OpenCV）写入 entry/src/main/cpp/pipeline/，NAPI/ArkTS/CMake 全部接通，模型随包内置；主机验证 e2e GT 20/20（det 6.4e-5 / encoder 5.3e-5 / bbox 3.0e-5，连续 5 次 PASS，详见 tools/p4/README.md）；真机验证 ✅（HarmonyOS 7.0 / MLN-AL00：5 行 × 4 列全对，955~1060 ms，含图标设计；关键坑：MSContext 每模型独占 + 设备引擎 2.7.0 版本告警，详见 tools/p4/README.md） |
 | P5 ✅ | 导出三格式（自写 minimal OOXML/PDF writer，无三方库）：XLSX（数值/文本格，openpyxl 验证）/ Word（w:tbl）/ PDF（截图 JPEG 嵌 A4）；NAPI exportTable + DocumentViewPicker 另存；PC 适配 deviceTypes+=2in1 + 宽屏 760vp 居中（详见 tools/p5/README.md） |
 | P5b ✅ | 合并单元格（解析结构 token 中的 colspan/rowspan → 稠密网格 + 锚点 cells）：XLSX mergeCells / DOCX gridSpan+vMerge / PDF 按 bbox 重绘表格；PDF 升级 libharu 矢量还原——嵌入系统 TrueType 子集（设备 HarmonyOS Sans → 主机 simhei，逐候选独立 doc 探测）+ Identity-H/UTF-8 + ToUnicode，中文矢量文本可复制可检索，无字体/无 bbox 时降级截图 JPEG 嵌 A4；libharu 2.4.4 vendor 进 third_party 源码编译（零外部依赖，双平台同源）；主机验证：e2e 导出 PDF 文本 pypdf 提取与识别结果一致、合并区间 A1:B1+D2:D3 经 openpyxl 校验、真机导出 PDF 生成成功（详见 tools/p5/README.md P5b 节） |
-| P6 | 系统分享直达；ModelManager 按需下载落地；rec 多宽度分档、图像清理、多图批量、跨页合并 |
+| P5c ✅ | P5 问题清单全项落地：① 识别结果缓存（进程级 map，键=imagePath+modelDir，容量 8）——导出命中缓存零重复识别；② XLSX 长数字串列语义判定（≥60% 非空值为 ≥8 位纯数字串 → 整列按文本，openpyxl 确认电话列 type=s 原样保留、金额列 type=n）；③ 多图合并 PDF（ExportMultiPdf 每图一页：矢量页优先、截图页逐页降级，pypdf 验证 3 页双矢量中文+1 截图页）；④ UI 图片多选（maxSelectNumber=9，>1 张出现"导出合并 PDF"）+ 多张逐张识别；⑤ cacheDir 临时文件全生命周期清理（取消/保存后均删除，真机验证取消后 table_export.pdf 已删）；⑥ PC 宽窗（>700vp）双栏布局。待实测：真机 WPS 打开 XLSX/DOCX 终验、PC 设备安装（签名绑定手机 UDID）、多图合并真机实测（路径已被主机 multipdf 阶段覆盖） |
+| P6 | 系统分享直达；ModelManager 按需下载落地；rec 多宽度分档、图像清理、跨页合并 |
 
 ## 协议与致谢
 
