@@ -7,16 +7,24 @@ import { TableResult } from '../viewmodel/TableResult';
 import { MembershipService, MemberState, PurchaseOutcome, PRICE_EARLY, PRICE_STD } from '../services/MembershipService';
 
 const TAG: string = 'Snap2Excel';
+// 主题色
+const COLOR_MAIN: string = '#0A59F7';      // 主蓝
+const COLOR_MAIN_DIM: string = '#66A3F9';  // 主蓝禁用
+const COLOR_BG: string = '#F1F3F6';        // 页面背景
+const COLOR_CARD: string = '#FFFFFF';      // 卡片
+const COLOR_TEXT: string = '#1F2329';      // 主文字
+const COLOR_SUB: string = '#7A8290';       // 次文字
+const COLOR_LINE: string = '#E4E7EC';      // 分隔线/描边
 
 @Entry
 @Component
 struct Index {
   @State imageUris: string[] = [];  // 多选（>1 张可导出合并 PDF，免费）
-  @State imagePath: string = '';    // 预览与单图导出用（第一张）
+  @State imagePath: string = '';    // 预览与单图导出用（可点缩略图切换）
   @State result: TableResult | null = null;
   @State running: boolean = false;
   @State message: string = '选择一张或多张表格截图开始';
-  @State isWide: boolean = false;   // PC 宽窗双栏布局
+  @State isWide: boolean = false;   // PC（2in1）宽窗双栏布局
 
   // 会员（一次性买断，非订阅）：仅“导出 Excel”为会员功能
   @State isMember: boolean = false;
@@ -59,41 +67,60 @@ struct Index {
   build() {
     Stack() {
       Column() {
+        this.Header()
         if (this.isWide) {
-          // PC（2in1）宽窗双栏：左操作流、右结果与导出
-          Row({ space: 24 }) {
-            Column({ space: 12 }) {
-              this.LeftPanel()
+          // PC（2in1）宽窗双栏：左输入流、右结果与导出，各栏独立滚动
+          Row({ space: 16 }) {
+            Scroll() {
+              Column() {
+                this.InputCard()
+              }
+              .width('100%')
             }
+            .scrollable(ScrollDirection.Vertical)
+            .scrollBar(BarState.Off)
             .layoutWeight(1)
             .height('100%')
-            .alignItems(HorizontalAlign.Start)
 
-            Column({ space: 12 }) {
-              this.RightPanel()
+            Scroll() {
+              Column() {
+                this.ResultCard()
+              }
+              .width('100%')
             }
+            .scrollable(ScrollDirection.Vertical)
+            .scrollBar(BarState.Off)
             .layoutWeight(1)
             .height('100%')
-            .alignItems(HorizontalAlign.Start)
           }
           .width('100%')
-          .height('100%')
+          .layoutWeight(1)
           .alignItems(VerticalAlign.Top)
         } else {
-          Column({ space: 12 }) {
-            this.LeftPanel()
-            this.RightPanel()
+          Scroll() {
+            Column({ space: 14 }) {
+              this.InputCard()
+              this.ResultCard()
+            }
+            .width('100%')
           }
+          .scrollable(ScrollDirection.Vertical)
+          .scrollBar(BarState.Off)
           .constraintSize({ maxWidth: 760 })
+          .layoutWeight(1)
           .width('100%')
-          .height('100%')
         }
+        Text('v0.7.1 · 截图识表 · 免费识别 + 会员买断导出 Excel')
+          .fontSize(11)
+          .fontColor('#A9AFB8')
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .padding({ top: 8 })
       }
       .width('100%')
       .height('100%')
-      .backgroundColor('#FAFAFA')
-      .alignItems(HorizontalAlign.Center)
-      .padding(16)
+      .backgroundColor(COLOR_BG)
+      .padding({ left: 16, right: 16, top: 12, bottom: 10 })
       .onAreaChange((_old: Area, now: Area) => {
         const w: number = typeof now.width === 'number' ? now.width : Number(now.width);
         this.isWide = w > 700;
@@ -107,172 +134,318 @@ struct Index {
     .height('100%')
   }
 
+  /** 页头：标题 + 副标题一行 + 会员入口 */
   @Builder
-  LeftPanel() {
-    Row() {
-      Column({ space: 2 }) {
+  Header() {
+    Row({ space: 12 }) {
+      Column({ space: 3 }) {
         Text('截图识表')
-          .fontSize(24)
+          .fontSize(26)
           .fontWeight(FontWeight.Bold)
-        Text(this.imageUris.length > 1
-          ? '离线表格识别 · 识别与 Word / PDF 导出免费（多图可合并 PDF）'
-          : '离线表格识别 · 识别与 Word / PDF 导出免费')
+          .fontColor(COLOR_TEXT)
+        Text('离线识别表格截图，一键转 Excel / Word / PDF')
           .fontSize(13)
-          .fontColor('#888888')
-        Text(this.isMember
-          ? '已买断 · Excel（.xlsx）导出已解锁'
-          : 'Excel（.xlsx）导出为永久会员功能（一次买断）')
-          .fontSize(12)
-          .fontColor(this.isMember ? '#2E7D32' : '#B8860B')
-        Text('v0.7.1 · 截图识表 · 免费识别 + 会员买断导出 Excel')
-          .fontSize(11)
-          .fontColor('#AAAAAA')
+          .fontColor(COLOR_SUB)
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
 
       if (this.isMember) {
-        Text('永久会员')
-          .fontSize(12)
-          .fontColor('#8A6D1D')
-          .backgroundColor('#FFF4CC')
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-          .borderRadius(14)
+        Row({ space: 4 }) {
+          Text('✓')
+            .fontSize(12)
+            .fontColor('#8A6D1D')
+          Text('永久会员')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#8A6D1D')
+        }
+        .backgroundColor('#FFF4CC')
+        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+        .borderRadius(18)
       } else {
         Button(`开通会员 ¥${MembershipService.currentPrice()}`)
           .fontSize(13)
+          .fontWeight(FontWeight.Medium)
           .height(34)
           .backgroundColor('#1F1F1F')
           .onClick(() => this.openPaywall(false))
       }
     }
     .width('100%')
-    .alignItems(VerticalAlign.Top)
+    .alignItems(VerticalAlign.Center)
+    .padding({ top: 4, bottom: 4 })
+  }
 
-    // 图片预览区
-    Column() {
-      if (this.imagePath !== '') {
+  /** 小标签 */
+  @Builder
+  Chip(txt: string, highlight: boolean) {
+    Text(txt)
+      .fontSize(11)
+      .fontColor(highlight ? '#8A6D1D' : '#5B8A5E')
+      .backgroundColor(highlight ? '#FFF4CC' : '#EAF4EB')
+      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+      .borderRadius(10)
+  }
+
+  /** 输入卡：空态引导 / 图片预览 + 多图缩略条 + 状态行 + 操作按钮 */
+  @Builder
+  InputCard() {
+    Column({ space: 14 }) {
+      if (this.imagePath === '') {
+        // 空态：点击整卡选图
+        Column({ space: 10 }) {
+          Text('＋')
+            .fontSize(42)
+            .fontWeight(FontWeight.Lighter)
+            .fontColor(COLOR_MAIN)
+          Text('点击选择表格截图')
+            .fontSize(17)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(COLOR_TEXT)
+          Text('支持多选（最多 9 张），多图可导出合并 PDF')
+            .fontSize(12)
+            .fontColor(COLOR_SUB)
+        }
+        .width('100%')
+        .padding({ top: 40, bottom: 40 })
+        .justifyContent(FlexAlign.Center)
+        .border({ width: 1.5, color: '#C6CDD8', style: BorderStyle.Dashed })
+        .borderRadius(16)
+        .backgroundColor('#FBFCFE')
+        .onClick(() => this.pickImage())
+      } else {
         Image(this.imagePath.startsWith('file://') ? this.imagePath : `file://${this.imagePath}`)
           .objectFit(ImageFit.Contain)
           .width('100%')
-          .height(200)
+          .constraintSize({ maxHeight: 360 })
+          .borderRadius(12)
+          .backgroundColor('#F7F8FA')
         if (this.imageUris.length > 1) {
-          Text(`共 ${this.imageUris.length} 张（预览第 1 张）`)
-            .fontSize(12)
-            .fontColor('#888888')
-        }
-      } else {
-        Text('尚未选择图片')
-          .fontColor('#999999')
-          .fontSize(14)
-      }
-    }
-    .width('100%')
-    .height(220)
-    .backgroundColor('#F5F5F5')
-    .borderRadius(12)
-    .justifyContent(FlexAlign.Center)
-
-    Row({ space: 12 }) {
-      Button('选择图片')
-        .layoutWeight(1)
-        .onClick(() => this.pickImage())
-      Button(this.running ? '识别中…' : '开始识别')
-        .layoutWeight(1)
-        .enabled(this.imagePath !== '' && !this.running)
-        .onClick(() => this.runRecognize())
-    }
-    .width('100%')
-
-    Text(this.message)
-      .fontSize(13)
-      .fontColor('#666666')
-  }
-
-  @Builder
-  RightPanel() {
-    if (this.result !== null) {
-      if (this.result.isDoc === true) {
-        // 文档模式：段落预览——标题居中加粗、节标题加粗、列表缩进、正文平铺
-        Scroll() {
-          Column({ space: 8 }) {
-            ForEach(this.result.paragraphs ?? [], (para: string, idx: number) => {
-              Text(para)
-                .fontSize(this.docFontSize(idx))
-                .fontWeight(this.result?.paragraphTypes?.[idx] === 1 ||
-                  this.result?.paragraphTypes?.[idx] === 3 ? FontWeight.Bold : FontWeight.Normal)
-                .textAlign(this.docAlign(idx))
-                .width('100%')
-                .padding({ left: this.result?.paragraphTypes?.[idx] === 4 ? 16 : 8, right: 8 })
-            }, (para: string, idx: number) => `para-${idx}-${para}`)
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(this.imageUris, (uri: string, idx: number) => {
+                Image(uri.startsWith('file://') ? uri : `file://${uri}`)
+                  .objectFit(ImageFit.Cover)
+                  .width(54)
+                  .height(54)
+                  .borderRadius(8)
+                  .border(this.imagePath === uri
+                    ? { width: 2, color: COLOR_MAIN }
+                    : { width: 1, color: COLOR_LINE })
+                  .onClick(() => {
+                    this.imagePath = uri;
+                    this.message = `预览第 ${idx + 1} 张（单图导出以当前预览为准）`;
+                  })
+              }, (uri: string, idx: number) => `thumb-${idx}`)
+            }
+            .padding({ top: 2, bottom: 2 })
           }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
           .width('100%')
+          Text(`共 ${this.imageUris.length} 张，可导出合并 PDF`)
+            .fontSize(11)
+            .fontColor(COLOR_SUB)
+            .width('100%')
         }
-        .scrollable(ScrollDirection.Vertical)
-        .width('100%')
-        .layoutWeight(1)
-        .borderRadius(12)
-        .backgroundColor(Color.White)
-        .padding(8)
-      } else {
-        // 表格模式：网格预览
-        Scroll() {
-          Column({ space: 4 }) {
-            ForEach(this.result.rows, (row: string[], rowIndex: number) => {
-              Row() {
-                ForEach(row, (cell: string, colIndex: number) => {
-                  Text(cell === '' ? ' ' : cell)
-                    .fontSize(12)
-                    .padding(6)
-                    .border({ width: 0.5, color: '#DDDDDD' })
-                    .constraintSize({ maxWidth: 120 })
-                    .backgroundColor(rowIndex === 0 ? '#EFF3FF' : Color.White)
-                }, (cell: string, cIdx: number) => `${rowIndex}-${cIdx}-${cell}`)
-              }
-              .alignItems(VerticalAlign.Center)
-            }, (row: string[], rIdx: number) => `row-${rIdx}`)
-          }
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .width('100%')
-        .layoutWeight(1)
-        .borderRadius(12)
-        .backgroundColor(Color.White)
       }
 
-      // 导出 Excel：会员功能（未开通点击弹付费墙）
-      Button(this.isMember ? '导出 Excel（.xlsx）' : '导出 Excel（.xlsx）· 会员')
-        .width('100%')
-        .backgroundColor(this.isMember ? '#3CAF3C' : '#8FAF8F')
-        .onClick(() => this.onTapXlsx())
-
-      // 导出 Word / PDF：免费
       Row({ space: 8 }) {
-        Button('导出 Word')
-          .layoutWeight(1)
-          .backgroundColor('#4A90D9')
-          .onClick(() => this.exportAs('docx', 'Word 文档'))
-        Button('导出 PDF')
-          .layoutWeight(1)
-          .backgroundColor('#D9534F')
-          .onClick(() => this.exportAs('pdf', 'PDF 文档'))
+        this.Chip('识别免费', false)
+        this.Chip('Word / PDF 导出免费', false)
+        this.Chip('Excel 导出 · 会员', true)
       }
       .width('100%')
 
-      if (this.imageUris.length > 1) {
-        Button(`导出合并 PDF（${this.imageUris.length} 张）`)
-          .width('100%')
-          .backgroundColor('#8E5BD9')
-          .enabled(!this.running)
-          .onClick(() => this.exportMulti())
+      Row({ space: 8 }) {
+        if (this.running) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(COLOR_MAIN)
+        }
+        Text(this.message)
+          .fontSize(12)
+          .fontColor(COLOR_SUB)
+          .layoutWeight(1)
       }
+      .width('100%')
 
-      if (!this.isMember) {
-        Text('提示：识别、Word 与 PDF 导出免费；导出 Excel 需开通永久会员（一次买断，非订阅）')
-          .fontSize(11)
-          .fontColor('#999999')
+      Row({ space: 12 }) {
+        Button('选择图片')
+          .layoutWeight(1)
+          .height(44)
+          .fontSize(15)
+          .fontColor(COLOR_TEXT)
+          .backgroundColor(Color.White)
+          .border({ width: 1, color: '#D5D9E0' })
+          .onClick(() => this.pickImage())
+        Button(this.running ? '识别中…' : '开始识别')
+          .layoutWeight(1)
+          .height(44)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color.White)
+          .backgroundColor(this.imagePath !== '' && !this.running ? COLOR_MAIN : COLOR_MAIN_DIM)
+          .enabled(this.imagePath !== '' && !this.running)
+          .onClick(() => this.runRecognize())
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(COLOR_CARD)
+    .borderRadius(16)
+  }
+
+  /** 结果卡：无结果占位 / 结果预览 + 导出区 */
+  @Builder
+  ResultCard() {
+    if (this.result === null) {
+      Column({ space: 8 }) {
+        Text('识别结果')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(COLOR_TEXT)
+        Text('选择图片并识别后，表格 / 文档结果与导出入口将显示在这里')
+          .fontSize(12)
+          .fontColor('#A0A6B0')
           .width('100%')
       }
+      .width('100%')
+      .padding(16)
+      .alignItems(HorizontalAlign.Start)
+      .backgroundColor('#FAFBFC')
+      .borderRadius(16)
+      .border({ width: 1, color: COLOR_LINE, style: BorderStyle.Dashed })
+    } else {
+      Column({ space: 12 }) {
+        Row({ space: 8 }) {
+          Text('识别结果')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(COLOR_TEXT)
+          Text(this.result.isDoc === true
+            ? `文档模式 · ${this.result.paragraphs?.length ?? 0} 段`
+            : `${this.result.rowCount} 行 × ${this.result.colCount} 列`)
+            .fontSize(12)
+            .fontColor(COLOR_MAIN)
+            .backgroundColor('#EBF2FF')
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(9)
+          Blank()
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.result.isDoc === true) {
+          // 文档模式：段落预览——标题居中加粗、节标题加粗、列表缩进、正文平铺
+          Scroll() {
+            Column({ space: 8 }) {
+              ForEach(this.result.paragraphs ?? [], (para: string, idx: number) => {
+                Text(para)
+                  .fontSize(this.docFontSize(idx))
+                  .fontWeight(this.result?.paragraphTypes?.[idx] === 1 ||
+                    this.result?.paragraphTypes?.[idx] === 3 ? FontWeight.Bold : FontWeight.Normal)
+                  .textAlign(this.docAlign(idx))
+                  .width('100%')
+                  .padding({ left: this.result?.paragraphTypes?.[idx] === 4 ? 16 : 4, right: 4 })
+              }, (para: string, idx: number) => `para-${idx}-${para}`)
+            }
+            .width('100%')
+          }
+          .scrollable(ScrollDirection.Vertical)
+          .constraintSize({ maxHeight: 320 })
+          .width('100%')
+          .borderRadius(10)
+          .backgroundColor('#FAFBFC')
+          .padding(10)
+        } else {
+          // 表格模式：网格预览
+          Scroll() {
+            Column({ space: 1 }) {
+              ForEach(this.result.rows, (row: string[], rowIndex: number) => {
+                Row() {
+                  ForEach(row, (cell: string, colIndex: number) => {
+                    Text(cell === '' ? ' ' : cell)
+                      .fontSize(12)
+                      .fontColor(COLOR_TEXT)
+                      .padding(6)
+                      .border({ width: 0.5, color: '#E2E5EA' })
+                      .constraintSize({ maxWidth: 140 })
+                      .backgroundColor(rowIndex === 0 ? '#F0F5FF' : Color.White)
+                  }, (cell: string, cIdx: number) => `${rowIndex}-${cIdx}-${cell}`)
+                }
+                .alignItems(VerticalAlign.Center)
+              }, (row: string[], rIdx: number) => `row-${rIdx}`)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .constraintSize({ maxHeight: 320 })
+          .width('100%')
+          .borderRadius(10)
+          .backgroundColor(Color.White)
+          .border({ width: 0.5, color: '#E2E5EA' })
+        }
+
+        Divider().color(COLOR_LINE).strokeWidth(0.5)
+
+        // 导出 Excel：会员功能（未开通点击弹付费墙）
+        Button(this.isMember ? '导出 Excel（.xlsx）' : '导出 Excel（.xlsx）· 会员')
+          .width('100%')
+          .height(44)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color.White)
+          .backgroundColor(COLOR_MAIN)
+          .onClick(() => this.onTapXlsx())
+
+        // 导出 Word / PDF：免费
+        Row({ space: 10 }) {
+          Button('导出 Word')
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(14)
+            .fontColor(COLOR_TEXT)
+            .backgroundColor(Color.White)
+            .border({ width: 1, color: '#D5D9E0' })
+            .onClick(() => this.exportAs('docx', 'Word 文档'))
+          Button('导出 PDF')
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(14)
+            .fontColor(COLOR_TEXT)
+            .backgroundColor(Color.White)
+            .border({ width: 1, color: '#D5D9E0' })
+            .onClick(() => this.exportAs('pdf', 'PDF 文档'))
+        }
+        .width('100%')
+
+        if (this.imageUris.length > 1) {
+          Button(`导出合并 PDF（${this.imageUris.length} 张）· 免费`)
+            .width('100%')
+            .height(40)
+            .fontSize(14)
+            .fontColor(COLOR_TEXT)
+            .backgroundColor(Color.White)
+            .border({ width: 1, color: '#D5D9E0' })
+            .enabled(!this.running)
+            .onClick(() => this.exportMulti())
+        }
+
+        if (!this.isMember) {
+          Text('识别、Word 与 PDF 导出免费；导出 Excel 需开通永久会员（一次买断，非订阅）')
+            .fontSize(11)
+            .fontColor('#A0A6B0')
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .padding(16)
+      .backgroundColor(COLOR_CARD)
+      .borderRadius(16)
+      .alignItems(HorizontalAlign.Start)
     }
   }
 
